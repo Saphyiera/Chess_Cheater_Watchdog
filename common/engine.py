@@ -48,15 +48,30 @@ else:
     atexit.register(close_all)
 
 
-def evaluate(board: chess.Board, nodes: int | None = None) -> tuple[float | None, int | None]:
-    """(centipawns, mate) from White's point of view. Game-over positions get a fixed value:
-    checkmate = mate in 1 for the side that delivered it, other endings (stalemate...) = 0.00."""
+def analyse(board: chess.Board, nodes: int | None = None, multipv: int = 1) -> dict:
+    """Evaluation and the engine's best move(s), White's point of view.
+
+    Returns {cp, mate, best (uci of the top move), lines: [{cp, mate, uci}] best first}.
+    Game-over positions: checkmate = mate in 1 for the side that delivered it, others = 0.00; no moves.
+    """
     if board.is_checkmate():
-        return None, (1 if board.turn == chess.BLACK else -1)
+        return {"cp": None, "mate": 1 if board.turn == chess.BLACK else -1, "best": None, "lines": []}
     if board.is_game_over():
-        return 0.0, None
-    info = get_engine().analyse(board, chess.engine.Limit(nodes=nodes or config.STOCKFISH_NODES))
-    score = info["score"].white()
-    if score.is_mate():
-        return None, score.mate()
-    return float(score.score()), None
+        return {"cp": 0.0, "mate": None, "best": None, "lines": []}
+    infos = get_engine().analyse(board, chess.engine.Limit(nodes=nodes or config.STOCKFISH_NODES),
+                                 multipv=max(1, multipv))
+    lines = []
+    for info in infos if isinstance(infos, list) else [infos]:
+        score = info["score"].white()
+        pv = info.get("pv") or []
+        lines.append({"cp": None if score.is_mate() else float(score.score()),
+                      "mate": score.mate() if score.is_mate() else None,
+                      "uci": pv[0].uci() if pv else None})
+    top = lines[0]
+    return {"cp": top["cp"], "mate": top["mate"], "best": top["uci"], "lines": lines}
+
+
+def evaluate(board: chess.Board, nodes: int | None = None) -> tuple[float | None, int | None]:
+    """(centipawns, mate) from White's point of view (see analyse)."""
+    r = analyse(board, nodes)
+    return r["cp"], r["mate"]

@@ -5,7 +5,9 @@ Messages of one game are always handled in order by one thread; offsets are comm
 a whole poll batch is evaluated and produced.
 
 Per move we add the eval and the same derived values the batch layer computes
-(common.chessmath.annotate_move): win chance, accuracy, centipawn loss, think time.
+(common.chessmath.annotate_move): win chance, accuracy, centipawn loss, think time; plus the
+engine's best move in the position before the move (engine_best), whether the player chose it
+(engine_match), and the engine's best reply after it (best_after, for the board arrow).
 When a game ends we emit {type: end}; a finished game we never saw live is evaluated from its PGN.
 
     python -m workers.eval_worker
@@ -36,15 +38,29 @@ class GameState:
         base = meta.get("base_s")
         self.last_clock = {"w": base, "b": base}
         self.last_ply = 0
+        self.best: str | None = None   # engine's best move in the current position
+        self.fen: str | None = None    # the current position
         self.seen = time.time()
 
 
-def evaluate_fen(fen: str) -> tuple[float | None, int | None]:
-    return engine.evaluate(chess.Board(fen))
+def analyse_fen(fen: str) -> dict:
+    return engine.analyse(chess.Board(fen))
 
 
-def move_event(st: GameState, ply: int, side: str, uci: str | None, cp_raw, mate, clock, ts,
+def move_event(st: GameState, ply: int, side: str, uci: str | None, an: dict, clock, ts,
                fen: str | None = None) -> dict:
+    """an: engine.analyse of the position after the move."""
+    cp_raw, mate = an["cp"], an["mate"]
+    engine_best = st.best
+    match = (uci == engine_best) if uci and engine_best else None
+    best_san = None
+    if engine_best and st.fen:
+        try:
+            best_san = chess.Board(st.fen).san(chess.Move.from_uci(engine_best))
+        except (ValueError, AssertionError):
+            best_san = None
+    st.best = an["best"]
+    st.fen = fen
     cp = cm.eval_to_cp(cp_raw, mate)
     d = cm.annotate_move(side, ply, st.prev_cp, cp, clock, st.last_clock[side], st.meta.get("inc_s"))
     if ply <= 2:
@@ -55,7 +71,9 @@ def move_event(st: GameState, ply: int, side: str, uci: str | None, cp_raw, mate
     st.last_ply = ply
     st.seen = time.time()
     return {"type": "move", **st.meta, "ply": ply, "side": side, "uci": uci, "fen": fen, "eval_cp": cp_raw,
-            "mate": mate, "clock_s": clock, **d, "ts": ts}
+            "mate": mate, "clock_s": clock, **d, "engine_best": engine_best, "engine_best_san": best_san,
+            "engine_match": match,
+            "best_after": an["best"], "ts": ts}
 
 
 class Worker:
@@ -74,8 +92,10 @@ class Worker:
             st = self.states.get(game_id)
             if m.get("type") == "start":
                 st = GameState(m)
-                cp_raw, mate = evaluate_fen(m["fen"])
-                st.prev_cp = cm.eval_to_cp(cp_raw, mate)
+                an = analyse_fen(m["fen"])
+                st.prev_cp = cm.eval_to_cp(an["cp"], an["mate"])
+                st.best = an["best"]
+                st.fen = m["fen"]
                 st.last_ply, _ = _ply_from_fen(m["fen"])   # 0 for the starting position
                 self.states[game_id] = st
                 continue
@@ -84,9 +104,8 @@ class Worker:
                 self.states[game_id] = st
             if m["ply"] <= st.last_ply:
                 continue  # replayed or duplicate position
-            cp_raw, mate = evaluate_fen(m["fen"])
-            out.append(move_event(st, m["ply"], m["side"], m.get("uci"), cp_raw, mate, m.get("clock_s"), m["ts"],
-                                  m["fen"]))
+            out.append(move_event(st, m["ply"], m["side"], m.get("uci"), analyse_fen(m["fen"]), m.get("clock_s"),
+                                  m["ts"], m["fen"]))
         return out
 
     def finish(self, game_id: str, m: dict) -> list[dict]:
@@ -100,14 +119,15 @@ class Worker:
                             "white": headers.get("White", "").lower(), "black": headers.get("Black", "").lower()})
             st.prev_cp = float(cm.START_EVAL_CP)
             board = chess.Board()
+            st.best = engine.analyse(board)["best"]
+            st.fen = board.fen()
             for i, p in enumerate(P.parse_movetext(movetext), start=1):
                 try:
                     mv = board.push_san(p["san"])
                 except ValueError:
                     break
-                cp_raw, mate = engine.evaluate(board)
-                out.append(move_event(st, i, "w" if i % 2 else "b", mv.uci(), cp_raw, mate, p["clock_s"], m["ts"],
-                                      board.fen()))
+                out.append(move_event(st, i, "w" if i % 2 else "b", mv.uci(), engine.analyse(board), p["clock_s"],
+                                      m["ts"], board.fen()))
         out.append({"type": "end", **st.meta, "ply": st.last_ply, "result": result, "ts": m["ts"]})
         return out
 

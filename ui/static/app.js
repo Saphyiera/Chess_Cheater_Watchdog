@@ -134,7 +134,29 @@ function parseFen(fen) {
   return sq;
 }
 // The board scales with its container (width 100%): it never sets its own pixel size.
-function boardSvg(fen, { lastUci = null, flip = false, coords = true } = {}) {
+function sqXY(name, flip) {
+  const f = "abcdefgh".indexOf(name[0]), r = 8 - +name[1];
+  return flip ? [(7 - f) * 100 + 50, (7 - r) * 100 + 50] : [f * 100 + 50, r * 100 + 50];
+}
+function arrowSvg(uci, color, flip, width = 15) {
+  if (!uci || uci.length < 4) return "";
+  const [x1, y1] = sqXY(uci.slice(0, 2), flip), [x2, y2] = sqXY(uci.slice(2, 4), flip);
+  const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+  const head = 34, ex = x2 - ux * head, ey = y2 - uy * head, px = -uy, py = ux;
+  const sx = x1 + ux * 22, sy = y1 + uy * 22;
+  return `<g opacity=".82" pointer-events="none"><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>
+    <polygon points="${x2 - ux * 6},${y2 - uy * 6} ${ex + px * 26},${ey + py * 26} ${ex - px * 26},${ey - py * 26}" fill="${color}"/></g>`;
+}
+function squareAt(svg, ev, flip) {
+  const r = svg.getBoundingClientRect();
+  let f = Math.floor(((ev.clientX - r.left) / r.width) * 8), rk = Math.floor(((ev.clientY - r.top) / r.height) * 8);
+  if (f < 0 || f > 7 || rk < 0 || rk > 7) return null;
+  if (flip) { f = 7 - f; rk = 7 - rk; }
+  return "abcdefgh"[f] + (8 - rk);
+}
+const ARROW = { engine: "#2f80ed", played: "#2e9b4f", wrong: "#d64545" };
+
+function boardSvg(fen, { lastUci = null, flip = false, coords = true, arrows = [], selected = null, targets = [] } = {}) {
   const s = 100;
   const pos = (f, r) => (flip ? [(7 - f) * s, (7 - r) * s] : [f * s, r * s]);
   const hl = new Set(lastUci && lastUci.length >= 4 ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : []);
@@ -145,7 +167,7 @@ function boardSvg(fen, { lastUci = null, flip = false, coords = true } = {}) {
       const dark = (r + f) % 2 === 1;
       const name = "abcdefgh"[f] + (8 - r);
       out += `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(${dark ? "--sq-dark" : "--sq-light"})"/>`;
-      if (hl.has(name)) out += `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(${dark ? "--sq-hl-dark" : "--sq-hl-light"})"/>`;
+      if (hl.has(name) || name === selected) out += `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(${dark ? "--sq-hl-dark" : "--sq-hl-light"})"/>`;
     }
   }
   if (coords) {
@@ -162,6 +184,13 @@ function boardSvg(fen, { lastUci = null, flip = false, coords = true } = {}) {
     const c = p === p.toUpperCase() ? "w" : "b";
     out += `<use href="#pc-${c}${p.toLowerCase()}" x="${x + 4}" y="${y + 4}" width="${s - 8}" height="${s - 8}"/>`;
   }
+  const occupied = new Set(parseFen(fen).map(({ r, f }) => "abcdefgh"[f] + (8 - r)));
+  for (const t of targets) {
+    const [cx, cy] = sqXY(t, flip);
+    out += occupied.has(t) ? `<circle cx="${cx}" cy="${cy}" r="44" fill="none" stroke="rgba(0,0,0,.22)" stroke-width="9" pointer-events="none"/>`
+      : `<circle cx="${cx}" cy="${cy}" r="15" fill="rgba(0,0,0,.22)" pointer-events="none"/>`;
+  }
+  for (const a of arrows) out += arrowSvg(a.uci, a.color, flip);
   return out + "</svg>";
 }
 function evalBar(cp, flip = false) {
@@ -181,8 +210,9 @@ async function route() {
   const view = $("#view");
   try {
     if (parts[0] === "player") { setNav("queue"); await playerView(view, decodeURIComponent(parts[1])); }
-    else if (parts[0] === "game") { setNav(""); await gameView(view, parts[1], params.get("side")); }
+    else if (parts[0] === "game") { setNav(""); await gameView(view, parts[1], params.get("side"), params.get("puzzle") === "1"); }
     else if (parts[0] === "live") { setNav("live"); await liveView(view); }
+    else if (parts[0] === "investigate") { setNav("investigate"); await investigateView(view, parts[1] ? decodeURIComponent(parts[1]).toLowerCase() : ""); }
     else { setNav("queue"); await queueView(view, params); }
   } catch (e) {
     view.innerHTML = `<div class="card empty">Could not load this page: ${esc(e.message)}</div>`;
@@ -407,9 +437,31 @@ function plyChart(el, cfg) {
   return handle;
 }
 
+// ------------------------------------------------------------------ engine match
+const BOOK_PLIES = 10, HOT_STREAK = 5;
+function engineStats(moves, upto = Infinity) {
+  const out = {};
+  for (const s of ["w", "b"]) {
+    let known = 0, match = 0, cur = 0, longest = 0;
+    for (const m of moves) {
+      if (m.side !== s || m.ply <= BOOK_PLIES || m.ply > upto || m.engine_match == null) continue;
+      known++;
+      if (m.engine_match) { match++; cur++; longest = Math.max(longest, cur); } else cur = 0;
+    }
+    out[s] = { known, match, streak: cur, longest };
+  }
+  return out;
+}
+function streakBadge(st) {
+  if (!st || !st.known) return "";
+  const hot = st.streak >= HOT_STREAK;
+  return `<span class="streak ${hot ? "hot" : ""}" title="After the opening: ${st.match} of ${st.known} moves were the engine's top choice; longest run ${st.longest}">` +
+    `⚡ ${st.match}/${st.known}${st.streak >= 2 ? ` · ${st.streak} in a row` : ""}</span>`;
+}
+
 // ------------------------------------------------------------------ game
 const TAG_TXT = { best: "best move", hard: "balanced position", critical: "sharp (opponent's move swung it)", instant: "instant (<1 s)",
-  mistake: "mistake", blunder: "blunder", book: "opening book" };
+  mistake: "mistake", blunder: "blunder", book: "opening book", engine: "engine's top move" };
 function moveTip(m) {
   const mv = `${Math.ceil(m.ply / 2)}${m.side === "w" ? "." : "…"} ${esc(m.san)}`;
   const cp = cpOf(m);
@@ -417,17 +469,19 @@ function moveTip(m) {
     (cp != null ? `eval ${evalText(m)} · White win ${winPct(cp).toFixed(0)}%<br>` : m.pending ? "eval pending…<br>" : "") +
     (m.accuracy != null ? `accuracy ${fmt(m.accuracy)} · loss ${fmt(m.cp_loss, 0)} cp<br>` : "") +
     (m.think_s != null ? `thought ${fmt(m.think_s)} s · clock ${clock(m.clock_s)}<br>` : "") +
+    (m.engine_match === true ? `<span class="engtxt">⚡ the engine's top move</span><br>`
+      : m.engine_match === false && (m.engine_best_san || m.engine_best) ? `engine preferred <b>${esc(m.engine_best_san || m.engine_best)}</b><br>` : "") +
     ((m.tags || []).length ? m.tags.map((t) => TAG_TXT[t] || t).join(" · ") : "") +
     (m.suspicious ? `<br><span class="flagtxt">◆ best move in a hard spot</span>` : "");
 }
 
-async function gameView(view, gid, sideParam) {
+async function gameView(view, gid, sideParam, puzzleParam) {
   let g = await api(`/api/game/${gid}`);
   THRESHOLD = (g.live && g.live.alert_threshold) || THRESHOLD;
   const state = {
     ply: g.moves.length ? g.moves[g.moves.length - 1].ply : 0,
     side: sideParam || (g.flagged_sides && g.flagged_sides[0]) || "w",
-    flip: false, follow: true,
+    flip: false, follow: true, arrow: localStorage.getItem("cw-arrow") !== "off", puzzle: null,
   };
   state.flip = state.side === "b";
   const isLive = g.source === "live";
@@ -447,6 +501,7 @@ async function gameView(view, gid, sideParam) {
           <div class="side-col">
             <div class="notation" id="p-moves" tabindex="-1"></div>
             <div class="move-detail small" id="p-detail"></div>
+            <div class="puzzle" id="p-puzzle"></div>
             <div class="nav-btns">
               <button data-n="first" title="Start (Home)">⏮</button><button data-n="prev" title="Previous (←)">◀</button>
               <button data-n="next" title="Next (→)">▶</button><button data-n="last" title="Latest (End)">⏭</button>
@@ -454,12 +509,22 @@ async function gameView(view, gid, sideParam) {
             </div>
           </div>
         </div>
-        <div class="legend" style="margin-top:8px"><span><i class="dia"></i>best move in a hard spot</span><span>?? blunder</span>${isLive ? "<span>grey italic = eval pending</span>" : ""}</div>
+        <div class="tools">
+          <button id="p-puzzle-btn" class="primary">🧩 Find the move</button>
+          <button id="p-engine" hidden>⚙ Run Stockfish on this game</button>
+          <label id="p-arrow-l" class="small"><input type="checkbox" id="p-arrow"> engine arrow</label>
+        </div>
+        <div class="legend" style="margin-top:8px"><span><i class="dia"></i>best move in a hard spot</span><span><u class="eng-u">underlined</u> = engine's top move</span><span>?? blunder</span>${isLive ? "<span>grey italic = eval pending</span>" : ""}</div>
       </div>
       <div class="card" id="g-why"></div>
     </div>
     <div class="card" style="margin-top:16px" id="g-charts"></div>`;
   $$(".play button[data-n]", view).forEach((b) => b.addEventListener("click", (e) => { e.currentTarget.blur(); nav(b.dataset.n); }));
+  $("#p-arrow").checked = state.arrow;
+  $("#p-arrow").addEventListener("change", (e) => { state.arrow = e.target.checked; localStorage.setItem("cw-arrow", state.arrow ? "on" : "off"); position(); });
+  $("#p-engine").addEventListener("click", () => runEngine());
+  $("#p-puzzle-btn").addEventListener("click", (e) => { e.currentTarget.blur(); startPuzzle(); });
+  $("#p-board").addEventListener("click", (ev) => boardClick(ev));
 
   const lastPly = () => (g.moves.length ? g.moves[g.moves.length - 1].ply : 0);
   function head() {
@@ -488,7 +553,7 @@ async function gameView(view, gid, sideParam) {
       if (x.side === "w" || i === 0) rows.push({ n: Math.ceil(x.ply / 2), w: x.side === "w" ? x : null, b: x.side === "b" ? x : null });
       else rows[rows.length - 1].b = x;
     }
-    const cell = (x) => (x ? `<span class="mv ${x.suspicious ? "sus" : ""} ${(x.tags || []).includes("blunder") ? "bl" : ""} ${x.pending ? "pend" : ""}" data-ply="${x.ply}" title="${(x.tags || []).map((t) => TAG_TXT[t] || t).join(", ")}">${esc(x.san)}</span>` : "<span></span>");
+    const cell = (x) => (x ? `<span class="mv ${x.engine_match ? "eng" : ""} ${x.suspicious ? "sus" : ""} ${(x.tags || []).includes("blunder") ? "bl" : ""} ${x.pending ? "pend" : ""}" data-ply="${x.ply}" title="${(x.tags || []).map((t) => TAG_TXT[t] || t).join(", ")}">${esc(x.san)}</span>` : "<span></span>");
     box.innerHTML = rows.length ? rows.map((r) => `<div class="nrow"><span class="n">${r.n}.</span>${cell(r.w)}${cell(r.b)}</div>`).join("")
       : `<div class="empty small">No moves yet</div>`;
     box.scrollTop = keep;
@@ -503,17 +568,20 @@ async function gameView(view, gid, sideParam) {
   }
 
   function position() {
+    if (state.puzzle) return renderPuzzle();
     const m = g.moves.find((x) => x.ply === state.ply);
     const fen = m ? m.fen : g.start_fen;
     const lastEval = [...g.moves].reverse().find((x) => x.ply <= state.ply && cpOf(x) != null);
     const clocks = { w: null, b: null };
     for (const x of g.moves) if (x.ply <= state.ply && x.clock_s != null) clocks[x.side] = x.clock_s;
     const toMove = m ? (m.side === "w" ? "b" : "w") : "w";
-    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span> ${liveRisk(s)}</span><span class="clock ${s === toMove ? "on" : ""}">${clock(clocks[s])}</span>`;
+    const est = engineStats(g.moves, state.ply);
+    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span> ${liveRisk(s)} ${streakBadge(est[s])}</span><span class="clock ${s === toMove ? "on" : ""}">${clock(clocks[s])}</span>`;
     $(state.flip ? "#p-bot" : "#p-top").innerHTML = pl("b");
     $(state.flip ? "#p-top" : "#p-bot").innerHTML = pl("w");
     $("#p-eval").innerHTML = evalBar(cpOf(lastEval), state.flip);
-    $("#p-board").innerHTML = boardSvg(fen, { lastUci: m && m.uci, flip: state.flip });
+    const suggestion = state.arrow ? (m ? m.best_after : g.moves[0] && g.moves[0].engine_best) : null;
+    $("#p-board").innerHTML = boardSvg(fen, { lastUci: m && m.uci, flip: state.flip, arrows: suggestion ? [{ uci: suggestion, color: ARROW.engine }] : [] });
     $("#p-detail").innerHTML = m ? moveTip(m) : `<span class="muted">Starting position. Use ◀ ▶ or the arrow keys.</span>`;
     const box = $("#p-moves");
     $$(".mv.cur", box).forEach((x) => x.classList.remove("cur"));
@@ -607,14 +675,142 @@ async function gameView(view, gid, sideParam) {
     else if (n === "prev") goto(i > 0 ? plies[i - 1] : 0);
     else if (n === "next") goto(i < 0 ? plies[0] ?? 0 : plies[Math.min(plies.length - 1, i + 1)]);
   }
+  // ---------------------------------------------------------- engine pass for stored games
+  function toolsState() {
+    const has = g.moves.some((m) => m.engine_best != null);
+    const btn = $("#p-engine");
+    btn.hidden = has || isLive || !g.moves.length;
+    $("#p-arrow-l").hidden = !has;
+  }
+  async function runEngine() {
+    const btn = $("#p-engine");
+    btn.disabled = true;
+    btn.textContent = "Stockfish is thinking…";
+    try {
+      await post(`/api/game/${gid}/engine`, {});
+      g = await api(`/api/game/${gid}`);
+      notation(); why(); charts(); position(); toolsState();
+      toast("Engine moves added: arrows, ⚡ streaks and engine marks are on");
+    } catch (e) { toast("Engine pass failed: " + e.message); }
+    btn.disabled = false;
+    btn.textContent = "⚙ Run Stockfish on this game";
+  }
+
+  // ---------------------------------------------------------- puzzle: find the suspect's move
+  async function startPuzzle() {
+    try {
+      const d = await api(`/api/game/${gid}/puzzles?side=${state.side}`);
+      if (!d.puzzles.length) { toast(`No hard positions to quiz for ${d.player} in this game`); return; }
+      state.puzzle = { items: d.puzzles, i: 0, results: [], sel: null, grade: null, busy: false, player: d.player };
+      $(".side-col").classList.add("puzzling");
+      renderPuzzle();
+    } catch (e) { toast("Could not start: " + e.message); }
+  }
+  function exitPuzzle() {
+    state.puzzle = null;
+    $(".side-col").classList.remove("puzzling");
+    position();
+  }
+  function puzzlePlayers(it, flip) {
+    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span></span>${s === it.to_move ? '<span class="clock on">to move</span>' : "<span></span>"}`;
+    $(flip ? "#p-bot" : "#p-top").innerHTML = pl("b");
+    $(flip ? "#p-top" : "#p-bot").innerHTML = pl("w");
+  }
+  function renderPuzzle() {
+    const P = state.puzzle;
+    const box = $("#p-puzzle");
+    if (P.i >= P.items.length) return puzzleSummary();
+    const it = P.items[P.i];
+    const played = g.moves.find((m) => m.ply === it.ply);
+    const prev = g.moves.filter((m) => m.ply < it.ply).pop();
+    const flip = it.to_move === "b";
+    const targets = P.sel && !P.grade ? it.legal.filter((u) => u.startsWith(P.sel)).map((u) => u.slice(2, 4)) : [];
+    const arrows = P.grade ? [...(P.grade.found || !P.lastUci ? [] : [{ uci: P.lastUci, color: ARROW.wrong }]), { uci: played.uci, color: ARROW.played }] : [];
+    puzzlePlayers(it, flip);
+    $("#p-eval").innerHTML = evalBar(null, flip);
+    $("#p-board").innerHTML = boardSvg(it.fen, { flip, lastUci: prev && prev.uci, selected: P.sel, targets, arrows });
+    $("#p-board").classList.toggle("clickable", !P.grade);
+    const who = it.to_move === "w" ? "White" : "Black";
+    let body;
+    if (P.busy) body = `<p class="muted">Checking with Stockfish…</p>`;
+    else if (!P.grade) {
+      body = `<p><b>${who} to move.</b> Find the move <b>${esc(P.player)}</b> played here (move ${Math.ceil(it.ply / 2)}).</p>
+        <p class="muted small">Click a piece, then its square. The last move is highlighted.</p>
+        <button data-pz="reveal" class="small">Show me</button>`;
+    } else {
+      const G = P.grade;
+      const res = G.gaveUp ? `<p><b>${esc(P.player)}</b> played <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span>.</p>`
+        : G.found ? `<p class="ok">✓ Correct: <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span></p>`
+          : `<p class="bad">✗ You played <b>${esc(G.user.san)}</b> <span class="muted">(${G.user.text})</span></p><p><b>${esc(P.player)}</b> played <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span>.</p>`;
+      body = `${res}
+        <div class="pz-badges">${G.played_is_best ? '<span class="badge serious">⚡ Stockfish\'s top choice</span>' : ""}
+        ${G.only_move && G.played_is_best ? '<span class="badge critical">🎯 only good move</span>' : ""}</div>
+        ${G.only_move && G.played_is_best ? `<p class="small muted">Every other move is at least 1.5 pawns worse, out of ${G.legal_count} legal moves.</p>` : ""}
+        <div class="small"><b>Stockfish's top moves</b>${G.best.map((b, k) => `<div class="pz-line"><span>${k + 1}. ${esc(b.san)}</span><span class="muted">${b.text}</span></div>`).join("")}</div>
+        <div class="legend"><span><i style="background:${ARROW.played}"></i>played</span>${!G.found && P.lastUci ? `<span><i style="background:${ARROW.wrong}"></i>your move</span>` : ""}</div>
+        <button data-pz="next" class="primary">${P.i + 1 < P.items.length ? "Next position ▶" : "See the result"}</button>`;
+    }
+    box.innerHTML = `<div class="pz-head"><b>🧩 Find the move</b><span class="muted small">${P.i + 1} / ${P.items.length}</span></div>
+      <div class="pz-dots">${P.items.map((_, k) => `<i class="${k < P.results.length ? (P.results[k].found ? "ok" : "bad") : k === P.i ? "cur" : ""}"></i>`).join("")}</div>
+      ${body}<button data-pz="exit" class="small pz-exit">Back to the game</button>`;
+    $$("[data-pz]", box).forEach((b) => b.addEventListener("click", () => puzzleAction(b.dataset.pz)));
+  }
+  function puzzleSummary() {
+    const P = state.puzzle;
+    const found = P.results.filter((r) => r.found).length;
+    const eng = P.results.filter((r) => r.engine).length;
+    const only = P.results.filter((r) => r.only).length;
+    $("#p-puzzle").innerHTML = `<div class="pz-head"><b>🧩 Result</b></div>
+      <p class="big">${found} / ${P.items.length}</p>
+      <p>You found <b>${found}</b> of the ${P.items.length} moves. <b>${esc(P.player)}</b> found all of them${eng ? `; <b>${eng}</b> were Stockfish's top choice` : ""}${only ? ` and <b>${only}</b> were the only good move` : ""}.</p>
+      <p class="small muted">Finding hard "only moves" again and again, quickly, is one of the patterns that makes a reviewer look closer.</p>
+      <div class="row" style="gap:6px"><button data-pz="again" class="primary">Try again</button><button data-pz="exit">Back to the game</button></div>`;
+    $$("[data-pz]", $("#p-puzzle")).forEach((b) => b.addEventListener("click", () => puzzleAction(b.dataset.pz)));
+  }
+  async function puzzleAction(a) {
+    const P = state.puzzle;
+    if (a === "exit") return exitPuzzle();
+    if (a === "again") { Object.assign(P, { i: 0, results: [], sel: null, grade: null }); return renderPuzzle(); }
+    if (a === "next") { P.i += 1; P.sel = null; P.grade = null; P.lastUci = null; return renderPuzzle(); }
+    if (a === "reveal") return submitPuzzle(null);
+  }
+  async function submitPuzzle(uci) {
+    const P = state.puzzle, it = P.items[P.i];
+    const played = g.moves.find((m) => m.ply === it.ply);
+    P.busy = true; P.lastUci = uci; P.sel = null;
+    renderPuzzle();
+    try {
+      const G = await post("/api/puzzle/grade", { fen: it.fen, uci: uci || played.uci, played: played.uci });
+      if (!uci) { G.found = false; G.gaveUp = true; }
+      P.grade = G;
+      P.results.push({ found: G.found, engine: G.played_is_best, only: G.only_move && G.played_is_best });
+    } catch (e) { toast("Stockfish check failed: " + e.message); }
+    P.busy = false;
+    renderPuzzle();
+  }
+  function boardClick(ev) {
+    const P = state.puzzle;
+    if (!P || P.grade || P.busy || P.i >= P.items.length) return;
+    const it = P.items[P.i];
+    const sq = squareAt($("#p-board svg"), ev, it.to_move === "b");
+    if (!sq) return;
+    if (P.sel) {
+      const cands = it.legal.filter((u) => u.startsWith(P.sel + sq));
+      if (cands.length) return submitPuzzle(cands.find((u) => u.length === 4 || u.endsWith("q")) || cands[0]);
+    }
+    P.sel = it.legal.some((u) => u.startsWith(sq)) ? sq : null;
+    renderPuzzle();
+  }
+
   const keys = (e) => {
-    if (e.target.matches("textarea,input,select")) return;
+    if (e.target.matches("textarea,input,select") || state.puzzle) return;
     const k = { ArrowLeft: "prev", ArrowRight: "next", Home: "first", End: "last", ArrowUp: "first", ArrowDown: "last" }[e.key];
     if (k) { e.preventDefault(); nav(k); }
   };
   document.addEventListener("keydown", keys);
   cleanup.push(() => document.removeEventListener("keydown", keys));
-  head(); notation(); why(); charts(); position();
+  head(); notation(); why(); charts(); position(); toolsState();
+  if (puzzleParam) startPuzzle();
   const resize = () => charts() || position();
   let rt = null;
   const onResize = () => { clearTimeout(rt); rt = setTimeout(resize, 150); };
@@ -630,8 +826,8 @@ async function gameView(view, gid, sideParam) {
         g = n;
         if (follow) state.ply = lastPly();
         head();
-        if (changed) { notation(); charts(); }
-        position();
+        if (changed) { notation(); charts(); toolsState(); }
+        if (!state.puzzle) position();
         if (!$("#g-why textarea:focus")) why();
         if (g.meta.ended) clearInterval(timer);
       } catch (_) { /* keep trying */ }
@@ -640,10 +836,133 @@ async function gameView(view, gid, sideParam) {
   }
 }
 
+// ------------------------------------------------------------------ investigate any player
+const STAGE_TXT = { queued: "Waiting for the previous investigation…", profile: "Reading the Lichess profile…",
+  games: "Downloading recent games from Lichess…", engine: "Stockfish is analysing every move…", scoring: "Scoring with the model…" };
+
+async function investigateView(view, name) {
+  view.innerHTML = `
+    <h1>Investigate a player</h1>
+    <p class="muted">Any Lichess account: the app downloads their recent rated games, runs Stockfish on every move, and scores them with the same features and model as the rest of the pipeline.</p>
+    <form id="inv-form" class="filters">
+      <input type="text" id="inv-name" placeholder="Lichess username or profile link" value="${esc(name || "")}" style="min-width:280px">
+      <select id="inv-games">${[10, 20, 40, 60].map((n) => `<option value="${n}" ${n === 20 ? "selected" : ""}>last ${n} games</option>`).join("")}</select>
+      <button class="primary">Investigate</button>
+      <span class="muted small">About 1–2 minutes for 20 games.</span>
+    </form>
+    <div id="inv-body"></div>
+    <h3>Recent investigations</h3>
+    <div class="card" style="padding:0"><table class="t" id="inv-recent"><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>`;
+  $("#inv-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const player = $("#inv-name").value.trim();
+    if (!player) return;
+    try {
+      const r = await post("/api/investigate", { player, games: +$("#inv-games").value });
+      if (location.hash === `#/investigate/${r.player}`) route();
+      else location.hash = `#/investigate/${r.player}`;
+    } catch (err) { toast(err.message); }
+  });
+  recent();
+  if (!name) return;
+
+  let timer = null;
+  async function load() {
+    let d;
+    try { d = await api(`/api/investigate/${encodeURIComponent(name)}`); }
+    catch (_) { $("#inv-body").innerHTML = `<div class="card empty">No investigation for ${esc(name)} yet: press Investigate.</div>`; return; }
+    if (d.status === "queued" || d.status === "running") {
+      const p = d.progress || {};
+      const frac = p.total ? p.positions / p.total : 0;
+      $("#inv-body").innerHTML = `<div class="card"><h2>${esc(d.profile?.username || name)}</h2>
+        <p>${STAGE_TXT[d.stage || d.status] || "Working…"}</p>
+        <div class="progress"><i style="width:${(100 * frac).toFixed(0)}%"></i></div>
+        <p class="muted small">${p.total ? `${p.positions} of ${p.total} positions · ${p.games || 0} of ${p.n_games} games done` : ""}</p></div>`;
+      timer = setTimeout(load, 1200);
+      return;
+    }
+    if (d.status === "error") {
+      $("#inv-body").innerHTML = `<div class="card empty">Investigation of ${esc(name)} failed: ${esc(d.error || "unknown error")}</div>`;
+      return;
+    }
+    renderResult(d);
+    recent();
+  }
+  cleanup.push(() => clearTimeout(timer));
+  load();
+
+  function renderResult(d) {
+    const pr = d.profile || {};
+    const label = pr.tos_violation ? 1 : pr.disabled ? null : 0;
+    const ageDays = pr.created_at ? Math.floor((Date.now() - Date.parse(pr.created_at)) / 86400000) : null;
+    const top = (d.speeds || [])[0];
+    $("#inv-body").innerHTML = `
+      <div class="card" style="margin-top:8px">
+        <div class="row wrap" style="align-items:center;gap:12px">
+          <h2 style="margin:0">${pr.title ? `<span class="badge">${esc(pr.title)}</span> ` : ""}${esc(pr.username || name)}</h2>
+          ${labelBadge(label, pr.disabled)}
+          <a class="small" href="https://lichess.org/@/${encodeURIComponent(name)}" target="_blank" rel="noopener">Lichess profile ↗</a>
+          <span class="muted small">${ageDays != null ? `account ${ageDays} days old · ` : ""}${Object.entries(pr.ratings || {}).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(" · ")}</span>
+          <span class="muted small">checked ${esc(String(d.finished_at || "").slice(0, 16).replace("T", " "))} UTC in ${d.elapsed_s ?? "?"} s · ${esc(d.model_version || "")}</span>
+        </div>
+        ${top ? `<p class="sentence">${verdict(top, d.threshold)}</p>` : ""}
+      </div>
+      ${(d.speeds || []).map((sp) => `
+      <div class="card" style="margin-top:12px">
+        <div class="why-head"><h2>${esc(sp.speed)}</h2><span class="big">${(sp.risk_score * 100).toFixed(0)}%</span>
+          ${sp.above ? `<span class="badge critical">⚠ above the alert threshold (${(d.threshold * 100).toFixed(0)}%)</span>` : `<span class="badge">below the alert threshold (${(d.threshold * 100).toFixed(0)}%)</span>`}
+          <span class="muted">${sp.n_games} games (${sp.n_eval_games} with evals) · rating band ${sp.band ?? "?"}</span></div>
+        <div>${(sp.reasons || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("") || '<span class="muted small">no single feature stands out</span>'}</div>
+        <table class="t feat" style="margin-top:8px;max-width:620px"><tbody>${Object.keys(ZFEATS).filter((k) => sp.z && sp.z[k] != null).sort((a, b) => sp.z[b] * ZDIR[b] - sp.z[a] * ZDIR[a])
+          .map((k) => `<tr><td>${ZFEATS[k]}</td><td class="zcell">${zBar(sp.z[k] * ZDIR[k])}</td></tr>`).join("")}</tbody></table>
+        ${Z_LEGEND}
+      </div>`).join("")}
+      <div class="card" style="margin-top:12px;padding:0">
+        <table class="t"><thead><tr><th>Date</th><th>Time control</th><th>Colour</th><th>Opponent</th><th>Result</th>
+          <th class="num">Accuracy</th><th class="num">Best moves</th><th class="num">ACPL</th><th class="num">Engine match</th><th class="num">Longest run</th><th class="num">◆</th></tr></thead><tbody>
+        ${(d.games || []).map((x) => `<tr class="click" data-g="${x.game_id}" data-s="${x.side}">
+          <td>${esc((x.utc_ts || "").slice(0, 16).replace("T", " "))}</td><td>${esc(x.speed)}</td>
+          <td><span class="side-dot ${x.side}"></span>${x.side === "w" ? "White" : "Black"}</td>
+          <td>${esc(x.opponent)} <span class="muted">${x.opp_elo ?? ""}</span></td>
+          <td>${x.score === 1 ? "won" : x.score === 0 ? "lost" : x.score === 0.5 ? "draw" : "–"}</td>
+          <td class="num">${fmt(x.acc_mean)}</td><td class="num">${pct(x.pct_best)}</td><td class="num">${fmt(x.acpl, 0)}</td>
+          <td class="num">${x.engine_known ? `${x.engine}/${x.engine_known} (${pct(x.engine / x.engine_known)})` : "–"}</td>
+          <td class="num">${x.engine_streak >= HOT_STREAK ? `<span class="streak hot">⚡ ${x.engine_streak}</span>` : x.engine_streak ?? "–"}</td>
+          <td class="num">${x.suspicious || ""}</td></tr>`).join("")}
+        </tbody></table></div>
+      <p class="muted small">Engine match = the move was Stockfish's top choice at ${"10k"} nodes (after the first 5 moves each). ◆ = best moves in hard positions. Click a game to replay it, see why, or play "find the move".</p>`;
+    $$("tr[data-g]", $("#inv-body")).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/game/${tr.dataset.g}?side=${tr.dataset.s}`; }));
+  }
+}
+
+function verdict(sp, threshold) {
+  const r = (sp.risk_score * 100).toFixed(0);
+  if (sp.risk_score >= threshold) return `<b>Worth a closer look.</b> In ${esc(sp.speed)} the model puts this player at <b>${r}%</b>, above the alert threshold: their play looks more engine-like than ${sp.band ?? ""}-rated peers.`;
+  if (sp.risk_score >= 0.3) return `<b>Some signals, not enough to alert.</b> ${esc(sp.speed)} risk ${r}%: check the games with long ⚡ runs.`;
+  return `<b>Nothing unusual.</b> In ${esc(sp.speed)} the model puts this player at ${r}%, in line with players of the same rating.`;
+}
+
+async function recent() {
+  try {
+    const d = await api("/api/investigations");
+    const tb = $("#inv-recent tbody");
+    if (!tb) return;
+    tb.innerHTML = d.rows.length ? d.rows.map((r) => {
+      const top = (r.speeds || [])[0];
+      return `<tr class="click" data-p="${esc(r.player)}"><td><b>${esc(r.profile?.username || r.player)}</b></td>
+        <td>${r.status === "done" ? (top ? riskBadge(top.risk_score, top.speed + " ") : "–") : `<span class="muted">${esc(r.status)}</span>`}</td>
+        <td>${r.profile ? labelBadge(r.profile.tos_violation ? 1 : r.profile.disabled ? null : 0, r.profile.disabled) : ""}</td>
+        <td class="muted small">${esc(String(r.finished_at || r.requested_at || "").slice(0, 16).replace("T", " "))}</td></tr>`;
+    }).join("") : `<tr><td class="empty">None yet.</td></tr>`;
+    $$("tr[data-p]", tb).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/investigate/${tr.dataset.p}`; }));
+  } catch (_) { /* keep the page */ }
+}
+
 // ------------------------------------------------------------------ live
 const SEL_KEY = "cw-live-selected";
 async function liveView(view) {
   let selected = JSON.parse(localStorage.getItem(SEL_KEY) || "[]");
+  let arrowsOn = localStorage.getItem("cw-live-arrow") !== "off";
   let rows = [];
   const states = {};
   let es = null;
@@ -657,6 +976,7 @@ async function liveView(view) {
         <p class="muted small" id="follow-msg">The game is added to the pipeline (up to 8 followed games at once besides TV).</p>
         <h2 style="margin-top:14px">Games <span class="muted small" id="lv-count"></span></h2>
         <div class="filters" style="margin:4px 0 8px"><label class="small"><input type="checkbox" id="lv-ended"> show finished</label>
+          <label class="small"><input type="checkbox" id="lv-arrow"> engine arrows</label>
           <button class="ghost small" id="lv-top">select top 4 by risk</button><button class="ghost small" id="lv-none">clear</button></div>
         <div class="livelist"><table class="t" id="lv"><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>
       </div>
@@ -724,20 +1044,39 @@ async function liveView(view) {
     const worst = (st.risk_b ?? 0) > (st.risk_w ?? 0) ? "b" : "w";
     const reasons = (worst === "w" ? st.reasons_w : st.reasons_b) || [];
     const toMove = st.fen && st.fen.split(" ")[1];
-    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(s === "w" ? st.white : st.black)}</b> <span class="muted">${(s === "w" ? st.white_elo : st.black_elo) ?? ""}</span> ${riskBadge(s === "w" ? st.risk_w : st.risk_b)}</span><span class="clock ${s === toMove && !st.ended ? "on" : ""}">${clock(st.clocks && st.clocks[s])}</span>`;
+    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(s === "w" ? st.white : st.black)}</b> <span class="muted">${(s === "w" ? st.white_elo : st.black_elo) ?? ""}</span> ${riskBadge(s === "w" ? st.risk_w : st.risk_b)} ${streakBadge(st.engine && st.engine[s])}</span><span class="clock ${s === toMove && !st.ended ? "on" : ""}">${clock(st.clocks && st.clocks[s])}</span>`;
     const set = (sel, html) => { const n = $(sel, el); if (n.innerHTML !== html) n.innerHTML = html; };
     el.classList.toggle("alert", (st.alerted || []).length > 0);
     set('[data-p="b"]', pl("b"));
     set('[data-p="w"]', pl("w"));
     set(".evalslot", evalBar(cp));
-    const key = `${st.fen}|${st.last_uci}`;
-    if (el.dataset.pos !== key) { $(".board-box", el).innerHTML = boardSvg(st.fen, { lastUci: st.last_uci }); el.dataset.pos = key; }
+    const arrow = arrowsOn && st.best_after && !st.ended ? st.best_after : null;
+    const key = `${st.fen}|${st.last_uci}|${arrow}`;
+    if (el.dataset.pos !== key) {
+      $(".board-box", el).innerHTML = boardSvg(st.fen, { lastUci: st.last_uci, arrows: arrow ? [{ uci: arrow, color: ARROW.engine }] : [] });
+      el.dataset.pos = key;
+    }
+    // a newly evaluated move that was the engine's top choice: flash the board
+    if (st.eval_ply && el.dataset.evalPly && +st.eval_ply > +el.dataset.evalPly && st.last_match === true) {
+      const bb = $(".board-box", el);
+      bb.classList.remove("flash");
+      void bb.offsetWidth;
+      bb.classList.add("flash");
+      bb.dataset.label = "⚡ engine move";
+    }
+    if (st.eval_ply) el.dataset.evalPly = st.eval_ply;
     set(".reason", reasons.length ? `${esc(worst === "w" ? st.white : st.black)}: ${reasons.map(esc).join(" · ")}` : "");
     set(".foot > span.muted", `${esc(st.speed || "")} · move ${Math.ceil((st.ply || 0) / 2)}${st.eval_ply ? ` · eval at ${Math.ceil(st.eval_ply / 2)}` : ""}${st.ended ? ` · finished ${esc(st.result || "")}` : ""}`);
   }
   function bindX(el) { $$("[data-x]", el).forEach((a) => a.addEventListener("click", () => { toggle(a.dataset.x, false); drawList(); })); }
 
   $("#lv-ended").addEventListener("change", drawList);
+  $("#lv-arrow").checked = arrowsOn;
+  $("#lv-arrow").addEventListener("change", (e) => {
+    arrowsOn = e.target.checked;
+    localStorage.setItem("cw-live-arrow", arrowsOn ? "on" : "off");
+    selected.forEach(drawBoard);
+  });
   $("#lv-none").addEventListener("click", () => { selected = []; save(); connect(); drawBoards(); drawList(); });
   $("#lv-top").addEventListener("click", () => {
     selected = rows.filter((r) => !r.ended).slice(0, 4).map((r) => r.game_id);

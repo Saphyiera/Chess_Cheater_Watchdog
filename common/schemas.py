@@ -97,6 +97,10 @@ def move_event_schema():
         T.StructField("accuracy", T.DoubleType()),
         T.StructField("cp_loss", T.DoubleType()),
         T.StructField("phase", T.StringType()),
+        T.StructField("engine_best", T.StringType()),     # engine's best move before this move
+        T.StructField("engine_best_san", T.StringType()),
+        T.StructField("engine_match", T.BooleanType()),   # the player chose it
+        T.StructField("best_after", T.StringType()),      # engine's best reply after this move
         T.StructField("result", T.StringType()),
         T.StructField("ts", T.DoubleType()),            # producer timestamp (epoch s), for latency
     ])

@@ -96,3 +96,40 @@ def test_parse_game_id():
     assert parse_game_id("abcdEFGHijkl") == "abcdEFGH"            # player-specific 12-character link
     assert parse_game_id("https://lichess.org/abcdEFGH#32") == "abcdEFGH"
     assert parse_game_id("not a game") is None
+
+
+def test_summary_counts_engine_matches_and_longest_run():
+    moves = [{"ply": p, "side": "w", "engine_match": m, "accuracy": 90.0, "tags": []}
+             for p, m in ((11, True), (13, True), (15, False), (17, True), (19, True), (21, True))]
+    moves.append({"ply": 5, "side": "w", "engine_match": True, "accuracy": 100.0, "tags": ["book"]})  # book: ignored
+    s = R.summary(moves, "w")
+    assert (s["engine_known"], s["engine"], s["engine_streak"]) == (6, 5, 3)
+
+
+def test_engine_tag_only_after_the_book():
+    t = R.tag_moves([{"ply": 4, "side": "b", "engine_match": True}, {"ply": 12, "side": "b", "engine_match": True},
+                     {"ply": 14, "side": "b", "engine_match": False}])
+    assert ["engine" in m["tags"] for m in t] == [False, True, False]
+
+
+def test_live_engine_stats():
+    pytest.importorskip("fastapi")
+    from ui.app import engine_stats
+
+    moves = [{"ply": p, "side": "w" if p % 2 else "b", "engine_match": p not in (13, 16)} for p in range(1, 21)]
+    st = engine_stats(moves)
+    assert st["w"] == {"known": 5, "match": 4, "streak": 3, "longest": 3}      # plies 11..19, miss at 13
+    assert st["b"] == {"known": 5, "match": 4, "streak": 2, "longest": 2}      # plies 12..20, miss at 16
+
+
+def test_engine_pass_with_stockfish():
+    import shutil
+
+    from common import config
+    if not shutil.which(config.STOCKFISH_PATH):
+        pytest.skip("Stockfish not installed")
+    played = R.replay([{"ply": 1, "san": "e4"}, {"ply": 2, "san": "e5"}, {"ply": 3, "san": "Qh5"}])
+    out = R.engine_pass(played, fill_evals=True)
+    assert all(m["engine_best"] and m["best_after"] and m["engine_best_san"] for m in out)
+    assert out[1]["engine_best"] == out[0]["best_after"]       # best before a move = best reply to the last one
+    assert isinstance(out[0]["engine_match"], bool) and out[0]["eval_cp"] is not None

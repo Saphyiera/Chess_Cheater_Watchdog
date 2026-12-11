@@ -86,6 +86,8 @@ def _num(x):
         return None
     if isinstance(x, (float, np.floating)):
         return None if math.isnan(x) else float(x)
+    if isinstance(x, np.bool_):
+        return bool(x)
     if isinstance(x, (np.integer,)):
         return int(x)
     return x
@@ -98,7 +100,7 @@ def update_state(events: pd.DataFrame) -> list[str]:
     ops = []
     now = datetime.now(timezone.utc)
     move_cols = ["ply", "side", "uci", "fen", "eval_cp", "mate", "accuracy", "cp_loss", "win_pct", "win_drop",
-                 "think_s", "clock_s", "phase", "ts"]
+                 "think_s", "clock_s", "phase", "engine_best", "engine_best_san", "engine_match", "best_after", "ts"]
     meta_cols = ["source", "speed", "base_s", "inc_s", "white", "black", "white_elo", "black_elo"]
     for gid, g in events.groupby("game_id"):
         first = g.iloc[0]

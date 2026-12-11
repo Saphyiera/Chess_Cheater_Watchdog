@@ -104,6 +104,8 @@ def tag_moves(moves: list[dict]) -> list[dict]:
                 tags.append("mistake")
         if think is not None and think < F.INSTANT_S and ply > 2:
             tags.append("instant")
+        if m.get("engine_match") is True and ply > cm.BOOK_PLIES:
+            tags.append("engine")
         m["win_before"] = wb
         m["swing"] = swing
         m["tags"] = tags
@@ -148,8 +150,40 @@ def explain_side(features: dict, peers: dict[str, dict]) -> list[dict]:
     return rows
 
 
+def _san(board: chess.Board, uci: str | None) -> str | None:
+    try:
+        return board.san(chess.Move.from_uci(uci)) if uci else None
+    except (ValueError, AssertionError):
+        return None
+
+
+def engine_pass(moves: list[dict], start_fen: str | None = None, fill_evals: bool = False,
+                progress=None) -> list[dict]:
+    """Run Stockfish over replayed moves (with uci and fen): engine_best (best move before each move),
+    engine_match, best_after; with fill_evals also eval_cp and mate. progress(i, n) is called per position."""
+    from common import engine
+
+    board = chess.Board(start_fen or chess.STARTING_FEN)
+    best = engine.analyse(board)["best"]
+    out = []
+    for i, m in enumerate(moves, start=1):
+        best_san = _san(board, best)
+        board = chess.Board(m["fen"])
+        an = engine.analyse(board)
+        m = {**m, "engine_best": best, "engine_best_san": best_san,
+             "engine_match": (m.get("uci") == best) if best and m.get("uci") else None, "best_after": an["best"]}
+        if fill_evals:
+            m["eval_cp"], m["mate"] = an["cp"], an["mate"]
+        best = an["best"]
+        out.append(m)
+        if progress:
+            progress(i, len(moves))
+    return out
+
+
 MOVE_FIELDS = ["ply", "side", "san", "uci", "fen", "eval_cp", "mate", "clock_s", "think_s", "win_pct",
-               "win_drop", "accuracy", "cp_loss", "phase", "win_before", "swing", "tags", "suspicious"]
+               "win_drop", "accuracy", "cp_loss", "phase", "win_before", "swing", "tags", "suspicious",
+               "engine_best", "engine_best_san", "engine_match", "best_after"]
 
 
 def peers_for(baselines: pd.DataFrame | None, speed: str | None, elo) -> dict[str, dict]:
@@ -169,9 +203,11 @@ def game_view(meta: dict, moves: list[dict], features: dict[str, dict], peers: d
     peers: side -> feature -> {mean, std}.
     """
     played = tag_moves(replay(moves, start_fen))
-    text = ("side", "san", "uci", "fen", "phase", "tags")
+    text = ("side", "san", "uci", "fen", "phase", "tags", "engine_best", "engine_best_san", "best_after")
     clean = [{k: m.get(k) if k in text else _num(m.get(k)) for k in MOVE_FIELDS} | {
         "ply": int(m["ply"]), "suspicious": bool(m["suspicious"]),
+        "engine_match": None if m.get("engine_match") is None or _num(m.get("engine_match")) is None
+        else bool(m["engine_match"]),
         "mate": int(m["mate"]) if _num(m.get("mate")) is not None else None} for m in played]
     sides = {}
     for side, name, elo in (("w", meta.get("white"), meta.get("white_elo")),
@@ -189,7 +225,15 @@ def summary(moves: list[dict], side: str) -> dict:
     own = [m for m in moves if m.get("side") == side and "book" not in m.get("tags", [])
            and _num(m.get("accuracy")) is not None]
     hard = [m for m in own if "hard" in m["tags"] or "critical" in m["tags"]]
+    known = [m for m in moves if m.get("side") == side and m.get("ply", 0) > cm.BOOK_PLIES
+             and m.get("engine_match") is not None and _num(m.get("engine_match")) is not None]
+    streak = longest = 0
+    for m in known:
+        streak = streak + 1 if m["engine_match"] else 0
+        longest = max(longest, streak)
     return {"moves": len(own), "best": sum("best" in m["tags"] for m in own),
+            "engine_known": len(known), "engine": sum(bool(m["engine_match"]) for m in known),
+            "engine_streak": longest,
             "hard": len(hard), "hard_best": sum("best" in m["tags"] for m in hard),
             "mistakes": sum("mistake" in m["tags"] for m in own),
             "blunders": sum("blunder" in m["tags"] for m in own),

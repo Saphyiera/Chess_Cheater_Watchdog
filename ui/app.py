@@ -1,7 +1,8 @@
 """Review web app: review queue, player pages, game pages (batch and live) and a live watch screen.
 
 Reads MongoDB (review_* from J7, live_games from the streaming job, player_profiles) and tails
-Kafka for instant board updates. Writes only reviewer decisions (`reviews`) and follow requests.
+Kafka for instant board updates. Writes reviewer decisions (`reviews`), follow requests, on-demand
+investigations (ui/investigate.py) and engine best moves for batch games (puzzles, engine overlay).
 
     uvicorn ui.app:app --host 0.0.0.0 --port 8088
 """
@@ -12,18 +13,22 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import chess
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from common import config, storage
+from common import chessmath as cm
+from common import config, engine, storage
 from common import review as R
+from ui.investigate import Investigator
 from ui.live_tail import LiveTail
 
 log = logging.getLogger("ui")
@@ -32,11 +37,15 @@ LIVE_WINDOW_S = 3 * 3600
 STALE_S = 600          # no new move for 10 minutes: the feed moved on (TV switched, restart), treat as over
 DECISIONS = {"cheating", "clean", "unsure"}
 TAIL = LiveTail()
+# engine work for requests runs on 2 fixed threads (one Stockfish each), not on the web server's pool
+ENGINE_POOL = ThreadPoolExecutor(2, thread_name_prefix="ui-sf")
+PUZZLE_NODES = 150_000
 
 
 @asynccontextmanager
 async def lifespan(_app):
     TAIL.start()
+    INV.recover()
     yield
     TAIL.stop()
 
@@ -69,6 +78,9 @@ def baselines() -> pd.DataFrame | None:
         df = pd.DataFrame(rows) if rows else None
         _baselines = (time.time(), df)
     return df
+
+
+INV = Investigator(lambda: db(), lambda: baselines())
 
 
 def _iso(x):
@@ -181,6 +193,16 @@ def game(game_id: str):
     view["queue"] = {}
     for e in db().review_queue.find({"player": {"$in": players}, "speed": speed}, {"games": 0}).sort("month", -1):
         view["queue"].setdefault(e["player"], e)
+    for p in players:
+        if p in view["queue"]:
+            continue
+        inv = db().investigations.find_one({"_id": p, "status": "done"}, {"speeds": 1, "profile": 1})
+        sp = next((s for s in (inv or {}).get("speeds", []) if s["speed"] == speed), None)
+        if sp:
+            prof = inv.get("profile") or {}
+            view["queue"][p] = {**sp, "player": p, "month": "investigation", "rank": None,
+                                "label": 1 if prof.get("tos_violation") else (None if prof.get("disabled") else 0),
+                                "disabled": prof.get("disabled"), "source": "investigation"}
     view["decisions"] = {p: {k: _iso(v) for k, v in d.items() if k != "history"}
                          for p, d in decisions_for(players).items()}
     return view
@@ -269,9 +291,31 @@ def _clocks(tail: dict | None, doc: dict) -> dict:
     return out
 
 
+def engine_stats(moves: list[dict]) -> dict[str, dict]:
+    """Per side, after the opening: moves with a known engine choice, how many matched it,
+    the current run of matches and the longest run."""
+    out = {}
+    for s in ("w", "b"):
+        own = sorted((m for m in moves if m.get("side") == s and (m.get("ply") or 0) > cm.BOOK_PLIES
+                      and m.get("engine_match") is not None), key=lambda m: m["ply"])
+        cur = longest = 0
+        for m in own:
+            cur = cur + 1 if m["engine_match"] else 0
+            longest = max(longest, cur)
+        out[s] = {"known": len(own), "match": sum(1 for m in own if m["engine_match"]), "streak": cur,
+                  "longest": longest}
+    return out
+
+
+BOARD_FIELDS = ["white", "black", "white_elo", "black_elo", "speed", "source", "ended", "result", "alerted",
+                "updated_at", "scores"] + [f"moves.{k}" for k in ("ply", "side", "uci", "fen", "eval_cp", "mate",
+                                                                  "clock_s", "engine_match", "best_after")]
+
+
 def board_state(ids: list[str]) -> dict[str, dict]:
-    docs = {g["_id"]: g for g in db().live_games.find({"_id": {"$in": ids}},
-                                                       {"moves": {"$slice": -1}, "risk_hist": 0})}
+    docs = {g["_id"]: g for g in db().live_games.find({"_id": {"$in": ids}}, dict.fromkeys(BOARD_FIELDS, 1))}
+    for d in docs.values():
+        d["moves"] = sorted(d.get("moves", []), key=lambda m: m.get("ply") or 0)
     out = {}
     for gid in ids:
         tail = TAIL.snapshot(gid)
@@ -291,6 +335,10 @@ def board_state(ids: list[str]) -> dict[str, dict]:
         last_eval = (doc.get("moves") or [{}])[-1] if doc.get("moves") else {}
         row.update({"eval_cp": last_eval.get("eval_cp"), "mate": last_eval.get("mate"),
                     "eval_ply": last_eval.get("ply"), "clocks": _clocks(tail, doc),
+                    "engine": engine_stats(doc.get("moves", [])),
+                    # the engine's suggestion is shown only while the board shows the evaluated position
+                    "best_after": last_eval.get("best_after") if last_eval.get("ply") == row["ply"] else None,
+                    "last_match": last_eval.get("engine_match"),
                     "reasons_w": (doc.get("scores", {}).get("w") or {}).get("reasons", []),
                     "reasons_b": (doc.get("scores", {}).get("b") or {}).get("reasons", [])})
         out[gid] = row
@@ -350,3 +398,148 @@ def follow_status(game_id: str):
     if not r:
         raise HTTPException(404, "no such request")
     return {"game_id": game_id, "status": r.get("status")}
+
+
+# ---------------------------------------------------------------- investigate any player
+
+class InvestigateReq(BaseModel):
+    player: str
+    games: int = 20
+
+
+USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,29}$")
+
+
+@app.post("/api/investigate")
+def investigate(req: InvestigateReq):
+    name = re.sub(r"^.*lichess\.org/@/", "", req.player.strip()).strip("/ ").lower()
+    if not USER_RE.fullmatch(name):
+        raise HTTPException(400, "give a Lichess username, e.g. DrNykterstein")
+    cur = db().investigations.find_one({"_id": name}, {"status": 1})
+    if cur and cur.get("status") in ("queued", "running"):
+        return {"player": name, "status": cur["status"]}
+    return INV.submit(name, max(5, min(60, req.games)))
+
+
+def _inv_doc(d: dict) -> dict:
+    return {k: _iso(v) for k, v in d.items()}
+
+
+@app.get("/api/investigate/{name}")
+def investigation(name: str):
+    d = db().investigations.find_one({"_id": name.lower()})
+    if not d:
+        raise HTTPException(404, "no investigation for this player")
+    return _inv_doc(d)
+
+
+@app.get("/api/investigations")
+def investigations(limit: int = 20):
+    rows = db().investigations.find({}, {"games": 0}).sort("requested_at", -1).limit(limit)
+    return {"rows": [_inv_doc(r) for r in rows], "threshold": config.alert_threshold()}
+
+
+# ---------------------------------------------------------------- engine best moves and puzzles
+
+@app.post("/api/game/{game_id}/engine")
+def game_engine(game_id: str):
+    """Add the engine's best move before each move (and whether the player chose it) to a stored game."""
+    doc = db().review_games.find_one({"_id": game_id})
+    if doc is None:
+        raise HTTPException(404, "only stored games (batch or investigated) need this; live games have it already")
+    moves = doc.get("moves", [])
+    if moves and all(m.get("engine_best") is not None or m.get("ply", 0) == 0 for m in moves[1:]):
+        return {"ok": True, "added": 0}
+    done = ENGINE_POOL.submit(R.engine_pass, moves, doc.get("start_fen")).result(timeout=120)
+    for m in done:
+        tags = [t for t in m.get("tags", []) if t != "engine"]
+        if m.get("engine_match") and m["ply"] > cm.BOOK_PLIES:
+            tags.append("engine")
+        m["tags"] = tags
+    sides = doc["sides"]
+    for s in ("w", "b"):
+        sides[s]["summary"] = R.summary(done, s)
+    db().review_games.update_one({"_id": game_id}, {"$set": {"moves": done, "sides": sides}})
+    return {"ok": True, "added": len(done)}
+
+
+def _fen_before(view: dict, ply: int) -> str:
+    prev = [m for m in view["moves"] if m["ply"] < ply]
+    return prev[-1]["fen"] if prev else (view.get("start_fen") or chess.STARTING_FEN)
+
+
+@app.get("/api/game/{game_id}/puzzles")
+def puzzles(game_id: str, side: str = "w", n: int = 5):
+    """Positions where this side found a strong move in a hard spot: "find the move they played"."""
+    view = game(game_id)
+    own = [m for m in view["moves"] if m["side"] == side and m["ply"] > cm.BOOK_PLIES and m.get("uci")]
+    picks = [m for m in own if m.get("suspicious")]
+    picks.sort(key=lambda m: (-(m.get("swing") or 0)))
+    if len(picks) < n:   # top up with other best moves in the sharpest positions
+        rest = [m for m in own if "best" in (m.get("tags") or []) and m not in picks]
+        rest.sort(key=lambda m: -(m.get("swing") or 0))
+        picks += rest[: n - len(picks)]
+    picks = sorted(picks[:n], key=lambda m: m["ply"])
+    out = []
+    for m in picks:
+        fen = _fen_before(view, m["ply"])
+        board = chess.Board(fen)
+        out.append({"ply": m["ply"], "fen": fen, "to_move": "w" if board.turn == chess.WHITE else "b",
+                    "legal": [mv.uci() for mv in board.legal_moves]})
+    return {"game_id": game_id, "side": side, "player": view["sides"][side]["player"], "puzzles": out}
+
+
+class Grade(BaseModel):
+    fen: str
+    uci: str
+    played: str
+
+
+def _pov(cp, mate, white_to_move: bool) -> float:
+    v = cm.eval_to_cp(cp, mate)
+    return (v if white_to_move else -v) if v is not None else 0.0
+
+
+def _eval_text(cp, mate, white_to_move: bool) -> str:
+    if mate is not None:
+        m = mate if white_to_move else -mate
+        return f"#{m}" if m > 0 else f"#-{abs(m)}"
+    v = (cp or 0.0) * (1 if white_to_move else -1)
+    return f"{v / 100:+.1f}"
+
+
+def _grade(fen: str, uci: str, played: str) -> dict:
+    board = chess.Board(fen)
+    wtm = board.turn == chess.WHITE
+    legal = {mv.uci() for mv in board.legal_moves}
+    if uci not in legal:
+        return {"legal": False}
+    top = engine.analyse(board, nodes=PUZZLE_NODES, multipv=3)
+
+    def after(move: str) -> dict:
+        for ln in top["lines"]:
+            if ln["uci"] == move:
+                return ln
+        b = board.copy()
+        b.push_uci(move)
+        r = engine.analyse(b, nodes=PUZZLE_NODES)
+        return {"uci": move, "cp": r["cp"], "mate": r["mate"]}
+
+    def describe(ln: dict) -> dict:
+        return {"uci": ln["uci"], "san": board.san(chess.Move.from_uci(ln["uci"])),
+                "pov": _pov(ln["cp"], ln["mate"], wtm), "text": _eval_text(ln["cp"], ln["mate"], wtm)}
+
+    best = [describe(ln) for ln in top["lines"] if ln["uci"]]
+    mine, theirs = describe(after(uci)), describe(after(played))
+    only = len(best) >= 2 and best[0]["pov"] - best[1]["pov"] >= 150
+    return {"legal": True, "found": uci == played, "user": mine, "played": theirs, "best": best,
+            "only_move": only, "user_loss": max(0.0, best[0]["pov"] - mine["pov"]) if best else None,
+            "played_is_best": bool(best) and best[0]["uci"] == played, "legal_count": len(legal)}
+
+
+@app.post("/api/puzzle/grade")
+def grade(req: Grade):
+    try:
+        return ENGINE_POOL.submit(_grade, req.fen, req.uci, req.played).result(timeout=60)
+    except ValueError as exc:
+        raise HTTPException(400, f"bad position or move: {exc}") from exc
