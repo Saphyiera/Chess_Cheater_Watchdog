@@ -1,0 +1,98 @@
+# Chess Cheater Watchdog
+
+Spots likely engine users on Lichess from three signals: move quality that's too good for the player's rating, clock use that's too regular, and results that jump suddenly. It uses a Lambda architecture. A **batch layer** (Spark) learns from the monthly Lichess dumps, labelled with the `tosViolation` flags from the Lichess users API. A **speed layer** (Kafka, Stockfish workers and Spark Structured Streaming) scores live games with the batch model. Kibana shows both, and a **review web app** lets a person check flagged players game by game and watch live games.
+
+This is the **small local version**. It streams only the first `MAX_GAMES` games of each monthly dump (1 million by default) instead of the full 29 GB file, and is sized for a 16 GB laptop.
+
+```
+Lichess dumps ──► stream filter ──► chunks ──► J1 parse ─► J2 Stockfish gap-fill ─► J3 features ─► J4 baselines ─► J5 train ─► J6 score ─► J7 review export
+Lichess users API ──► label crawler ──► MongoDB labels ──────────────────────────────────────────────┘                  │
+Lichess TV + watchlist ──► producers ──► Kafka ──► eval workers ──► S1 streaming (model from J5) ──► Elasticsearch ──► Kibana
+                                          └──────────────────────────────────► MongoDB live_games ──► review web app (:8088)
+```
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `common/` | Code shared by every layer: chess formulas, the PGN parser, feature definitions, models, storage helpers |
+| `ingest/` | `stream_filter.py`, `label_crawler.py`, `live_producers.py` |
+| `workers/eval_worker.py` | Stockfish pool: `moves.live` → `moves.evaluated` |
+| `jobs/j1…j7` | PySpark batch jobs (J7 exports the review queue and game pages to MongoDB) |
+| `streaming/s1_live_scoring.py` | Spark Structured Streaming job (5-second micro-batches) |
+| `ui/` | Review web app: FastAPI (`app.py`), Kafka tail for instant boards (`live_tail.py`), plain-JS page (`static/`) |
+| `kibana/` | `setup.py` builds and imports the 8-panel dashboard (`dashboard.ndjson`) |
+| `tools/` | `status.py`, `load_labels.py`, `local_pipeline.py` (the batch logic in pandas, no Docker needed) |
+
+## Getting started (Windows)
+
+1. Install Docker Desktop with the WSL2 backend. Give WSL2 enough memory in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`:
+   ```ini
+   [wsl2]
+   memory=12GB
+   processors=10
+   ```
+2. Install `make` with `choco install make`, or run the commands from the `Makefile` by hand.
+3. Run `make env` and edit `.env`: set `HASH_SALT`, and optionally `LICHESS_TOKEN`.
+4. Run `make build` to build the app image (Spark 3.5.10, Stockfish 19 and the Python dependencies).
+
+Tested on this laptop with Docker's default 8 GB of memory and no `make`. The jobs ran in Spark local mode inside the `jobs` container instead of on the standalone cluster:
+```sh
+docker compose run --rm jobs spark-submit --master "local[6]" --driver-memory 3g jobs/j3_features.py --months 2026-04 2026-05 2026-06
+```
+Measured run times for the 3 × 1M-game slice: J1 4 min, J2 11 min, J3 3 min (vectorized features; it was 52 min with one pandas call per game), J4–J6 1–3 min each, J7 1 min.
+
+### Batch layer
+```sh
+make up            # MongoDB + label crawler (leave it running: about 120k players a day)
+make ingest        # stream filter: first 1M games of Apr, May, Jun 2026
+make batch-up      # Spark master + worker
+make serve-up      # Elasticsearch + Kibana
+make batch         # J1 parse → J2 evals → J3 features → J4 baselines → J5 train → J6 score
+make kibana        # import the dashboard → http://localhost:5601
+make ui            # review web app → http://localhost:8088
+make labels        # status of chunks, lake, labels, models
+```
+
+### Speed layer (live demo)
+```sh
+make stream-up     # Kafka, live producers, eval workers, streaming job (+ ES and Kibana)
+make logs S=streaming
+```
+
+The demo is busy on the laptop; stop the batch services first (`docker compose stop spark-master spark-worker`).
+
+### Review web app (http://localhost:8088)
+
+Started by the `serve` and `stream` profiles (`docker compose --profile stream up -d ui`). Run J7 first (`make review`).
+
+- **Review queue**: the month's 300 top-risk players with their reasons, whether Lichess has already banned them, and your decision. Filter by time control, status or name.
+- **Player page**: z-scores against players of the same rating and time control, their most accurate games, and buttons to mark the player cheating, clean or unsure, with a note (stored in MongoDB `reviews`, kept across J7 reruns).
+- **Game page** (batch or live): a board you can step through (arrow keys), the move list with suspicious moves marked, White's win chance, per-move accuracy and think time (click a chart to jump), and a "why flagged" panel comparing this game's features with similar players' games. Live games refresh every 2 s.
+- **Live screen**: tick games to watch them side by side. Boards update from Kafka as soon as Lichess sends a move; evals and risk scores follow a few seconds later. "Follow a game" takes any Lichess game URL: the producers pick it up through MongoDB `follow_requests` (up to 8 followed games besides TV).
+
+Player names are shown in the app: it is a local reviewer tool. Elasticsearch and Kibana keep showing only salted hashes.
+
+### Without Docker
+```sh
+py -3.12 -m venv .venv && .venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest
+.venv\Scripts\python -m ingest.stream_filter --month 2026-04 --max-games 200000
+.venv\Scripts\python -m ingest.label_crawler          # writes data/labels/*.jsonl
+.venv\Scripts\python -m tools.local_pipeline --train 2026-04
+```
+
+The crawler always writes JSONL files under `data/labels/` as well as to MongoDB. Once MongoDB is up, `python -m tools.load_labels` imports the labels collected before it.
+
+## Design notes
+
+- **One feature definition.** `common/features.py` is pure pandas. Batch runs it through `applyInPandas`; streaming runs it on each live game. A player therefore gets the same numbers from both layers.
+- **Fast parsing.** Lichess dumps already contain `[%eval]` and `[%clk]`, so J1 parses with regular expressions (about 3,000 games/s per core). python-chess is used only where a board is needed (J2 and the eval workers).
+- **Labels are noisy.** `tosViolation` covers any terms-of-service breach, not only engine use. Accounts that are closed but not flagged are left out of training.
+- **Elasticsearch from streaming** goes through `foreachBatch` and a normal batch write, because the es-hadoop streaming sink is broken on Spark 3.5.1+.
+- **Honest test set.** With the time split (train April–May, test June), June players who also played in April or May are removed from the test set: their label is the same in every month, so keeping them would reward recognising players rather than behaviour. Run J5 with `--keep-overlap` to see the optimistic numbers.
+- **Alert threshold from the model.** J5 sets the alert threshold at the best model's score for the top 1% of test-month players (`ALERT_RATE`) and stores it in `models/current.json`; J6, the streaming job and the review app all read it. Setting `ALERT_THRESHOLD` in `.env` forces a fixed value instead.
+- **Lichess-analysed games are a biased sample**: someone asked for the analysis. J2 evaluates a random calibration sample of unanalysed games, and compares our evaluations with Lichess's on the same moves (`lake/eval_calibration`).
+
+## Machine
+GPU: RTX 3050 Laptop 4 GB (not used: Stockfish and Spark are CPU-bound) · RAM: 16 GB · 12 cores

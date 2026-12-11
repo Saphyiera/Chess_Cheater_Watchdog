@@ -1,0 +1,26 @@
+build_plan.md
+
+# secrets
+.env
+
+# data, models, logs (large or regenerable)
+data/
+logs/
+tools/bin/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# spark
+spark-warehouse/
+metastore_db/
+derby.log
+
+# editors
+.vscode/
+.idea/

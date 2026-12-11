@@ -1,0 +1,3 @@
+# Review web app (ui/): a small FastAPI server; the page itself has no JS dependencies.
+fastapi==0.115.5
+uvicorn==0.32.1
