@@ -718,6 +718,9 @@ const ZDIR = { acc_mean: 1, acpl: -1, pct_best: 1, pct_blunder: -1, acc_balanced
 async function playerView(view, name) {
   const p = await api(`/api/player/${encodeURIComponent(name)}`);
   const entries = p.entries || [];
+  const sessions = p.sessions || [];
+  const liveNow = p.live.filter((g) => !g.ended), liveDone = p.live.filter((g) => g.ended);
+  const liveLine = (g) => `<div><a href="#/game/${g.game_id}">${esc(g.white)} – ${esc(g.black)}</a> · ${esc(g.speed)} · move ${Math.ceil(g.ply / 2)}${g.ended ? ` · finished${g.result ? " " + esc(g.result) : ""}` : ""} ${riskBadge(g.white === p.player ? g.risk_w : g.risk_b, "live ")}</div>`;
   const lab = p.label || {};
   const label = lab.tos_violation ? 1 : lab.checked_at && !lab.disabled ? 0 : null;
   view.innerHTML = `
@@ -728,11 +731,18 @@ async function playerView(view, name) {
       <a class="small" href="https://lichess.org/@/${encodeURIComponent(p.player)}" target="_blank" rel="noopener">Lichess profile ↗</a>
       ${lab.created_at ? `<span class="muted small">account created ${esc(String(lab.created_at).slice(0, 10))}</span>` : ""}
     </div>
-    ${p.live.length ? `<div class="card" style="margin-top:12px"><h2><span class="pulse"></span>Playing now</h2>${p.live.map((g) =>
-      `<div><a href="#/game/${g.game_id}">${esc(g.white)} – ${esc(g.black)}</a> · ${esc(g.speed)} · move ${Math.ceil(g.ply / 2)} ${riskBadge(g.white === p.player ? g.risk_w : g.risk_b, "live ")}</div>`).join("")}</div>` : ""}
+    ${p.live.length || sessions.length ? `<div class="card" style="margin-top:12px"><h2>${liveNow.length ? '<span class="pulse"></span>Playing now' : "Seen live"}</h2>
+      ${liveNow.map(liveLine).join("")}
+      ${liveDone.length > 3 ? `<details><summary class="small">${liveDone.length} finished live games in the last 3 hours</summary>${liveDone.map(liveLine).join("")}</details>` : liveDone.map(liveLine).join("")}
+      ${sessions.length ? `<h3>Live sessions: their live games scored together</h3>
+      <table class="t"><tbody>${sessions.map((r) => `<tr><td style="white-space:nowrap">${esc(r.speed || "")}<br><span class="muted small">${clockTime(r.first_ts)}–${clockTime(r.last_ts)}</span></td>
+        <td>${sessionGames(r)}<br><span class="muted small">${r.n_games} ${r.n_games === 1 ? "game" : "games"} · ${r.n_eval_moves} evaluated moves · ${sessionStatus(r)}</span>
+          ${(r.reasons || []).length && r.enough ? `<br>${r.reasons.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}` : ""}</td>
+        <td class="num">${sessionRisk(r, p.session_rules)}</td></tr>`).join("")}</tbody></table>
+      <p class="muted small">${sessionNote(p.session_rules)}</p>` : ""}</div>` : ""}
     <div class="card" style="margin-top:12px">${decisionPanel(p.player, p.review.decision, p.review.note)}</div>
     ${entries.length ? "" : `<div class="card empty" style="margin-top:12px">Not in the review queue; only live data for this player.</div>`}
-    ${entries.map((e) => `
+    ${entries.map((e, i) => `
     <div class="card" style="margin-top:12px">
       <div class="why-head"><h2>${esc(e.speed)} · ${esc(e.month)}</h2>
         <span class="big">${(e.risk_score * 100).toFixed(0)}%</span><span class="muted">model risk · rank ${e.rank} · rating band ${e.band}–${e.band + 199} · ${e.n_games} games (${e.n_eval_games} with evals)</span></div>
@@ -756,8 +766,27 @@ async function playerView(view, name) {
           </tbody></table>
         </div>
       </div>
+      ${(e.think_points || []).length ? `
+      <div class="chart-title"><b>Think time vs difficulty in these ${(e.games || []).length} games</b><div class="legend">${thinkLegend(p.player, "var(--series-1)", !!e.think_curve)}</div></div>
+      <p class="small chart-note" data-tvd-sum="${i}"></p>
+      <div class="chart" data-tvd="${i}"></div>
+      <details class="tbl"><summary>The numbers behind the chart</summary><div data-tvd-tbl="${i}"></div></details>` : ""}
     </div>`).join("")}`;
   $$("tr[data-g]", view).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/game/${tr.dataset.g}?side=${tr.dataset.s}`; }));
+  const edges = p.difficulty_edges || DIFF_EDGES;
+  entries.forEach((e, i) => {
+    const el = $(`[data-tvd="${i}"]`, view);
+    if (!el) return;
+    const sideOf = Object.fromEntries((e.games || []).map((g) => [g.game_id, g.side]));
+    const curve = e.think_curve && e.think_curve.length === edges.length + 1 ? e.think_curve : null;
+    const ch = thinkChart(el, {
+      points: e.think_points.map((x) => ({ swing: x.swing, think: x.think_s, key: `${x.game_id}:${x.ply}`, seed: seedOf(`${x.game_id}:${x.ply}`), ...x })),
+      edges, curve, color: "var(--series-1)", name: p.player,
+      tip: (x) => `<b>${Math.ceil(x.ply / 2)}${x.ply % 2 ? "." : "…"} ${esc(x.san || "")}</b> · ${secs(x.think)}<br><span class="muted">${esc((x.utc_ts || "").slice(0, 16).replace("T", " "))} · difficulty ${fmt(x.swing)} points · click to open the game</span>`,
+      onPick: (x) => { location.hash = `#/game/${x.game_id}?side=${sideOf[x.game_id] || "w"}`; } });
+    $(`[data-tvd-sum="${i}"]`, view).innerHTML = thinkSentence(p.player, ch.stats, edges);
+    $(`[data-tvd-tbl="${i}"]`, view).innerHTML = thinkTable(ch.stats, edges, curve);
+  });
 }
 
 // ------------------------------------------------------------------ charts over plies
@@ -836,6 +865,169 @@ function plyChart(el, cfg) {
   return handle;
 }
 
+// ------------------------------------------------------------------ think time vs difficulty
+// One dot per move of one player: how sharp the position was (how many points the opponent's last move
+// moved the player's win chance, in the buckets of DIFFICULTY_EDGES) against the seconds spent on it.
+// Honest players slow down as positions get sharper; engine users tend to take the same time on every
+// move. Similar players' median and middle half (J7) are drawn behind as the reference.
+const DIFF_EDGES = [0.5, 2, 5, 10];   // the server sends the same edges (common.review.DIFFICULTY_EDGES)
+const MIN_BUCKET_MOVES = 3;           // fewer moves than this in a bucket: no median drawn
+function diffLabels(edges) {
+  const f = (x) => String(+x.toFixed(1));
+  return [`< ${f(edges[0])}`, ...edges.slice(1).map((e, i) => `${f(edges[i])}–${f(e)}`), `${f(edges[edges.length - 1])}+`];
+}
+const diffBucket = (swing, edges) => { let i = 0; while (i < edges.length && swing >= edges[i]) i++; return i; };
+function median(xs) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b), k = s.length >> 1;
+  return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
+}
+const secs = (v) => (v == null ? "–" : v < 10 ? `${+v.toFixed(1)} s` : `${Math.round(v)} s`);
+function seedOf(s) { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0; return h; }
+
+// the player's median per bucket, and calm (first two buckets) against sharp (last two), with the peers'
+function thinkStats(points, edges, curve) {
+  const nb = edges.length + 1, by = Array.from({ length: nb }, () => []);
+  for (const p of points) by[diffBucket(p.swing, edges)].push(p.think);
+  const calm = [...by[0], ...by[1]], sharp = [...by[nb - 2], ...by[nb - 1]];
+  const peer = (bs) => {   // n-weighted mean of the buckets' medians: "typical", not a true median
+    if (!curve) return null;
+    const rows = bs.map((b) => curve[b]), n = rows.reduce((s, r) => s + r.n, 0);
+    return n ? rows.reduce((s, r) => s + r.q50 * r.n, 0) / n : null;
+  };
+  return { by, med: by.map((xs) => (xs.length >= MIN_BUCKET_MOVES ? median(xs) : null)),
+    calm: calm.length >= MIN_BUCKET_MOVES ? median(calm) : null, sharp: sharp.length >= MIN_BUCKET_MOVES ? median(sharp) : null,
+    nCalm: calm.length, nSharp: sharp.length, peerCalm: peer([0, 1]), peerSharp: peer([nb - 2, nb - 1]) };
+}
+function thinkSentence(name, st, edges) {
+  const chg = (a, b) => (Math.abs(b - a) < 0.5 ? "about the same" : `${b > a ? "+" : "−"}${secs(Math.abs(b - a))}`);
+  const def = `calm: the opponent's move changed the win chance by under ${edges[1]} points; sharp: ${edges[edges.length - 2]} or more`;
+  if (st.calm == null || st.sharp == null) {
+    return `Too few ${st.calm == null ? "calm" : "sharp"} positions to compare yet (${st.nCalm} calm, ${st.nSharp} sharp moves; ${def}).`;
+  }
+  let s = `<b>${esc(name)}</b> took a median of <b>${secs(st.calm)}</b> per move in calm positions and <b>${secs(st.sharp)}</b> in sharp ones (${chg(st.calm, st.sharp)}).`;
+  if (st.peerCalm != null) s += ` Similar players typically take ${secs(st.peerCalm)} and ${secs(st.peerSharp)} (${chg(st.peerCalm, st.peerSharp)}).`;
+  return `${s} <span class="muted">(${def})</span>`;
+}
+function thinkLegend(name, color, hasCurve) {
+  return `<span><i class="dot" style="background:${color}"></i>${esc(name)}'s moves</span><span><i class="ln" style="background:${color}"></i>${esc(name)}'s median</span>` +
+    (hasCurve ? `<span><i class="dash"></i>similar players: median</span><span><i class="band"></i>their middle half</span>` : "") +
+    `<span>time on a square-root scale</span>`;
+}
+function thinkTable(st, edges, curve) {
+  const labels = diffLabels(edges);
+  return `<table class="t small"><thead><tr><th>Difficulty (points)</th><th class="num">Moves</th><th class="num">Median think</th>${curve ? '<th class="num">Similar players: median</th><th class="num">Middle half</th>' : ""}</tr></thead><tbody>
+    ${labels.map((lab, b) => `<tr><td>${lab}</td><td class="num">${st.by[b].length}</td><td class="num">${secs(st.by[b].length ? median(st.by[b]) : null)}</td>
+      ${curve ? `<td class="num">${secs(curve[b].q50)}</td><td class="num">${secs(curve[b].q25)} – ${secs(curve[b].q75)}</td>` : ""}</tr>`).join("")}</tbody></table>`;
+}
+
+function thinkChart(el, cfg) {
+  // cfg: {points: [{swing, think, key, seed, ...}], edges, curve: [{bucket, q25, q50, q75, n}] | null, color,
+  //       name, tip(point) -> html, onPick(point), cur (key of the move shown on the board), height}
+  const edges = cfg.edges || DIFF_EDGES, nb = edges.length + 1, labels = diffLabels(edges);
+  const pts = cfg.points.filter((p) => p.swing != null && p.think != null).map((p) => ({ ...p, b: diffBucket(p.swing, edges) }));
+  const curve = cfg.curve && cfg.curve.length === nb ? cfg.curve : null;
+  const st = thinkStats(pts, edges, curve);
+  const W = Math.min(920, Math.max(340, el.clientWidth || 700)), H = cfg.height || 240, M = { l: 40, r: 70, t: 10, b: 40 };
+  const pw = W - M.l - M.r, ph = H - M.t - M.b, bw = pw / nb;
+  const sorted = pts.map((p) => p.think).sort((a, b) => a - b);
+  const p95 = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.95)] : 5;
+  const want = Math.max(5, p95 * 1.2, curve ? Math.max(...curve.map((c) => c.q75)) * 1.15 : 0);
+  const yMax = [5, 10, 20, 30, 60, 120, 300, 600].find((t) => t >= want) || Math.ceil(want);
+  const ticks = [0, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600].filter((t) => t <= yMax);
+  const y = (v) => M.t + (1 - Math.sqrt(Math.max(0, Math.min(v, yMax)) / yMax)) * ph;   // square-root scale
+  const xc = (b) => M.l + bw * (b + 0.5);
+  const jit = (p) => { const h = Math.sin((p.seed || 0) * 12.9898 + 78.233) * 43758.5453; return (h - Math.floor(h) - 0.5) * bw * 0.56; };
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(cfg.name)}: seconds per move by position difficulty"><g class="axis">`;
+  for (const t of ticks) svg += `<line class="gridline" x1="${M.l}" x2="${M.l + pw}" y1="${y(t)}" y2="${y(t)}"/><text x="${M.l - 6}" y="${y(t) + 4}" text-anchor="end">${t}${t === ticks[ticks.length - 1] ? " s" : ""}</text>`;
+  labels.forEach((lab, b) => { svg += `<text x="${xc(b)}" y="${H - M.b + 15}" text-anchor="middle">${lab}</text>`; });
+  svg += `<text x="${xc(0)}" y="${H - M.b + 30}" text-anchor="middle">calm</text><text x="${xc(nb - 1)}" y="${H - M.b + 30}" text-anchor="middle">sharp</text>`;
+  svg += `<text x="${M.l + pw / 2}" y="${H - M.b + 30}" text-anchor="middle">difficulty: points the opponent's move moved the win chance</text></g>`;
+  if (curve) {   // similar players: middle half as a light band, median as a dashed reference line
+    for (const c of curve) svg += `<rect x="${xc(c.bucket) - bw * 0.36}" y="${y(c.q75)}" width="${bw * 0.72}" height="${Math.max(2, y(c.q25) - y(c.q75))}" rx="4" fill="var(--text-secondary)" opacity=".13"/>`;
+    svg += `<polyline points="${curve.map((c) => `${xc(c.bucket)},${y(c.q50)}`).join(" ")}" fill="none" stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="6 4" stroke-linejoin="round"/>`;
+  }
+  const placed = pts.map((p) => ({ p, x: xc(p.b) + jit(p), y: y(p.think), over: p.think > yMax }));
+  for (const d of placed) {
+    svg += d.over ? `<path d="M${d.x},${d.y} l4.5,8 h-9 z" fill="${cfg.color}" fill-opacity=".55"/>`
+      : `<circle cx="${d.x.toFixed(1)}" cy="${d.y.toFixed(1)}" r="3.5" fill="${cfg.color}" fill-opacity=".5" stroke="var(--surface-1)" stroke-width="1"/>`;
+  }
+  let path = "", pen = false;
+  st.med.forEach((v, b) => { if (v == null) { pen = false; return; } path += `${pen ? "L" : "M"}${xc(b)},${y(v)}`; pen = true; });
+  if (path) svg += `<path d="${path}" fill="none" stroke="${cfg.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  st.med.forEach((v, b) => { if (v != null) svg += `<circle cx="${xc(b)}" cy="${y(v)}" r="5" fill="${cfg.color}" stroke="var(--surface-1)" stroke-width="2"/>`; });
+  // each line ends in its name and number, set just right of its last point (a surface halo keeps the
+  // text readable over dots); two labels at the same spot are pushed apart
+  const ends = [];
+  const lastB = st.med.reduce((k, v, b) => (v != null ? b : k), -1);
+  const peerAt = (x) => {   // the similar players' dashed median at x, or null outside it
+    if (!curve) return null;
+    const cs = [...curve].sort((a, b) => a.bucket - b.bucket), xs = cs.map((c) => xc(c.bucket));
+    if (x < xs[0] || x > xs[xs.length - 1]) return null;
+    let i = 0;
+    while (i < xs.length - 2 && x > xs[i + 1]) i++;
+    return y(cs[i].q50) + ((x - xs[i]) / (xs[i + 1] - xs[i])) * (y(cs[i + 1].q50) - y(cs[i].q50));
+  };
+  if (lastB >= 0) {
+    const e = { x: xc(lastB) + 10, ly: y(st.med[lastB]), text: `${cfg.name}: ${secs(st.med[lastB])}` };
+    if (curve && lastB < nb - 1) {   // the dashed line goes on past the label: keep the label off it, on the point's side
+      const span = [];
+      for (let x = e.x; x <= e.x + Math.min(26, e.text.length) * 6.2; x += 4) { const v = peerAt(x); if (v != null) span.push(v); }
+      if (span.length) {
+        const lo = Math.min(...span), hi = Math.max(...span), py = y(st.med[lastB]);
+        if (e.ly + 6 > lo - 3 && e.ly - 6 < hi + 3) {
+          e.ly = py <= peerAt(xc(lastB)) ? Math.min(lo, py) - 11 : Math.max(hi, py) + 11;
+          e.ly = Math.max(M.t + 8, Math.min(M.t + ph - 4, e.ly));
+        }
+      }
+    }
+    ends.push(e);
+  }
+  if (curve) ends.push({ x: xc(nb - 1) + 10, ly: y(curve[nb - 1].q50), text: `similar players: ${secs(curve[nb - 1].q50)}` });
+  if (ends.length === 2 && ends[0].x === ends[1].x && Math.abs(ends[0].ly - ends[1].ly) < 14) {
+    const [a, b] = ends[0].ly <= ends[1].ly ? ends : [ends[1], ends[0]], mid = (a.ly + b.ly) / 2;
+    a.ly = mid - 7; b.ly = mid + 7;
+  }
+  for (const e of ends) {
+    const tx = e.text.length > 26 ? e.text.slice(0, 25) + "…" : e.text;
+    svg += `<text x="${e.x}" y="${e.ly + 4}" font-size="11" fill="var(--text-primary)" stroke="var(--surface-1)" stroke-width="3" paint-order="stroke" stroke-linejoin="round">${esc(tx)}</text>`;
+  }
+  svg += `<circle class="cur" r="6.5" fill="none" stroke="var(--text-primary)" stroke-width="2" style="display:none"/>`;
+  svg += `<circle class="hl" r="6" fill="none" stroke="var(--accent)" stroke-width="2" style="display:none"/>`;
+  svg += `<rect x="${M.l}" y="0" width="${pw}" height="${H - M.b}" fill="transparent" style="cursor:${cfg.onPick ? "pointer" : "default"}"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  const svgEl = $("svg", el), tip = $(".tip", el), hl = $("circle.hl", el), curEl = $("circle.cur", el);
+  const nearest = (ev) => {   // the dot closest to the pointer, within 16 px: no need to land on a 7 px dot
+    const r = svgEl.getBoundingClientRect(), k = W / r.width;
+    const px = (ev.clientX - r.left) * k, py = (ev.clientY - r.top) * k;
+    let best = null, bd = (16 * k) ** 2;
+    for (const d of placed) { const dd = (d.x - px) ** 2 + (d.y - py) ** 2; if (dd < bd) { bd = dd; best = d; } }
+    return best;
+  };
+  svgEl.addEventListener("mousemove", (ev) => {
+    const d = nearest(ev);
+    if (!d) { tip.style.display = "none"; hl.style.display = "none"; return; }
+    hl.setAttribute("cx", d.x); hl.setAttribute("cy", d.y); hl.style.display = "";
+    tip.innerHTML = cfg.tip(d.p);
+    tip.style.display = "block";
+    const r = el.getBoundingClientRect(), s = r.width / W;
+    tip.style.left = Math.max(0, Math.min(d.x * s + 12, r.width - tip.offsetWidth - 4)) + "px";
+    tip.style.top = Math.max(0, d.y * s - tip.offsetHeight - 8) + "px";
+  });
+  svgEl.addEventListener("mouseleave", () => { tip.style.display = "none"; hl.style.display = "none"; });
+  if (cfg.onPick) svgEl.addEventListener("click", (ev) => { const d = nearest(ev); if (d) cfg.onPick(d.p); });
+  const handle = {
+    stats: st,
+    setCur(key) {
+      const d = placed.find((x) => x.p.key === key);
+      curEl.style.display = d ? "" : "none";
+      if (d) { curEl.setAttribute("cx", d.x); curEl.setAttribute("cy", d.y); }
+    },
+  };
+  handle.setCur(cfg.cur);
+  return handle;
+}
+
 // ------------------------------------------------------------------ engine match
 const BOOK_PLIES = 10, HOT_STREAK = 5;
 function engineStats(moves, upto = Infinity) {
@@ -857,6 +1049,32 @@ function streakBadge(st) {
   return `<span class="streak ${hot ? "hot" : ""}" title="After the opening: ${st.match} of ${st.known} moves were the engine's top choice; longest run ${st.longest}">` +
     `⚡ ${st.match}/${st.known}${st.streak >= 2 ? ` · ${st.streak} in a row` : ""}</span>`;
 }
+
+// ---- live player sessions: one player's live games in one time control, scored together by the stream
+const RESULT_LETTER = { 1: "W", 0: "L", 0.5: "D" };
+const clockTime = (ts) => (ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "–");
+function sessionGames(r, curId) {
+  return (r.games || []).map((g) => {
+    const playing = g.score == null;
+    const t = `${g.side === "w" ? "White" : "Black"} · ${playing ? "no result yet" : g.result}` +
+      `${g.acc_mean == null ? "" : ` · accuracy ${fmt(g.acc_mean, 0)}%`}${g.pct_best == null ? "" : ` · best moves ${pct(g.pct_best)}`}` +
+      ` · ${g.n_eval_moves} evaluated moves${g.game_id === curId ? " · this game" : ""}`;
+    return `<a class="gchip ${g.game_id === curId ? "cur" : ""}" href="#/game/${g.game_id}?side=${g.side}" title="${esc(t)}"><span class="side-dot ${g.side}"></span>${playing ? "▶" : RESULT_LETTER[g.score] || "?"}${g.acc_mean == null ? "" : ` ${fmt(g.acc_mean, 0)}%`}</a>`;
+  }).join("");
+}
+function sessionStatus(r) {
+  if (r.closed) return "session over";
+  if (r.idle_s == null) return "";
+  return r.idle_s < 90 ? "playing now" : `last move ${Math.round(r.idle_s / 60)} min ago`;
+}
+function sessionRisk(r, rules) {
+  const need = rules ? `An alert needs ${rules.min_games}+ games and ${rules.min_moves}+ evaluated moves.` : "";
+  if (r.alerted) return `<span class="badge solid-critical" title="Raised a player alert">⚠ player alert</span> ${riskBadge(r.risk, "session ")}`;
+  if (!r.enough) return `<span class="badge" title="Too few games or moves to judge yet. ${need}">session ${r.risk == null ? "–" : pct(r.risk)} · early</span>`;
+  return riskBadge(r.risk, "session ");
+}
+const sessionNote = (rules) => `Each chip is one game: <span class="side-dot w"></span>/<span class="side-dot b"></span> colour played, W/L/D the result (▶ still playing) and the accuracy. ` +
+  (rules ? `A player alert needs ${rules.min_games}+ games and ${rules.min_moves}+ evaluated moves; a session ends after ${Math.round(rules.gap_s / 60)} idle minutes.` : "");
 
 // ------------------------------------------------------------------ game
 const TAG_TXT = { best: "best move", hard: "balanced position", critical: "sharp (opponent's move swung it)", instant: "instant (<1 s)",
@@ -1134,6 +1352,13 @@ async function gameView(view, gid, sideParam, puzzleParam) {
        In the <b>${sm.hard}</b> hard positions (balanced, or sharp after the opponent's move), <b>${sm.hard_best}</b> were best moves. ${sm.mistakes} mistakes, ${sm.blunders} blunders.` : "No evaluated moves after the opening yet.";
     if (sm.instant && sm.moves) sentence += ` ${sm.instant} ${sm.instant === 1 ? "move was" : "moves were"} played in under a second.`;
     const sc = isLive ? g.live.scores[s] : null;
+    const ses = isLive && g.sessions ? g.sessions[s] : null;
+    const sesHtml = ses && ses.n_games >= 2 ? `<div class="session-box">
+        <div><b>Across ${esc(sd.player)}'s live session</b> <span class="muted small">${esc(ses.speed || "")} · ${ses.n_games} games · ${ses.n_eval_moves} evaluated moves · ${sessionStatus(ses)}</span> ${sessionRisk(ses, g.session_rules)}</div>
+        <div style="margin-top:4px">${sessionGames(ses, gid)}</div>
+        ${(ses.reasons || []).length && ses.enough ? `<div style="margin-top:4px">${ses.reasons.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
+        <p class="muted small" style="margin:4px 0 0">The stream scores the live games we watched ${esc(sd.player)} play in a row as one player, the way the batch model scores a month. ${sessionNote(g.session_rules)}</p>
+      </div>` : "";
     $("#g-why").innerHTML = `
       <div class="tabs">${["w", "b"].map((x) => `<button data-side="${x}" class="${x === s ? "on" : ""}"><span class="side-dot ${x}"></span>${esc(g.sides[x].player)}${(g.flagged_sides || []).includes(x) ? " ⚑" : ""}</button>`).join("")}</div>
       <div class="why-head">
@@ -1145,6 +1370,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       </div>
       ${q && q.reasons && q.reasons.length ? `<div style="margin-top:6px"><span class="muted small">Across the month: </span>${q.reasons.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
       ${sc && sc.reasons && sc.reasons.length ? `<div style="margin-top:4px"><span class="muted small">Live model: </span>${sc.reasons.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
+      ${sesHtml}
       <p class="sentence">${sentence}</p>
       ${flagRows.length ? `<p class="small"><span class="flagtxt">▲ stands out in this game:</span> ${flagRows.map((r) => esc(r.label)).join(", ")}</p>` : `<p class="small muted">No single feature of this game is 1.5σ beyond similar players.</p>`}
       <h3>This game vs players of the same rating and time control</h3>
@@ -1173,6 +1399,8 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     const p95 = thinks.length ? thinks[Math.floor(thinks.length * 0.95)] : 10;
     const tMax = Math.max(2, Math.ceil(Math.min(thinks[thinks.length - 1] || 10, p95 * 2)));
     const sideName = (x) => esc(g.sides[x].player);
+    const tColor = `var(--series-${state.side === "w" ? 1 : 2})`, tEdges = g.difficulty_edges || DIFF_EDGES;
+    const tCurve = (g.think_curves || {})[state.side] || null;
     box.innerHTML = `
       <div class="chart-title"><b>White's win chance by move</b><div class="legend"><span><i class="dia"></i>${sideName(state.side)}: best move in a hard spot</span><span>blue line = current move</span></div></div>
       <div class="chart" id="c-win"></div>
@@ -1180,16 +1408,26 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       <div class="chart" id="c-acc"></div>
       <div class="chart-title"><b>Time spent on each move (seconds)</b><div class="legend"><span><i style="background:var(--series-1)"></i>White</span><span><i style="background:var(--series-2)"></i>Black</span><span>▲ = longer than the scale</span></div></div>
       <div class="chart" id="c-think"></div>
+      <div class="chart-title"><b>Think time vs difficulty: ${sideName(state.side)}</b><div class="legend">${thinkLegend(g.sides[state.side].player, tColor, !!tCurve)}</div></div>
+      <p class="small chart-note" id="c-tvd-sum"></p>
+      <div class="chart" id="c-tvd"></div>
       <details class="tbl" ${tableOpen ? "open" : ""}><summary>Move table (all numbers)</summary><div class="scroll"><table class="t small">
-        <thead><tr><th class="num">Move</th><th>Side</th><th>SAN</th><th class="num">Eval</th><th class="num">Accuracy</th><th class="num">Loss (cp)</th><th class="num">Think (s)</th><th class="num">Clock</th><th>Tags</th></tr></thead>
-        <tbody>${ms.map((m) => `<tr class="click" data-ply="${m.ply}"><td class="num">${Math.ceil(m.ply / 2)}</td><td><span class="side-dot ${m.side}"></span></td><td>${esc(m.san)}</td><td class="num">${evalText(m)}</td><td class="num">${fmt(m.accuracy)}</td><td class="num">${fmt(m.cp_loss, 0)}</td><td class="num">${fmt(m.think_s)}</td><td class="num">${clock(m.clock_s)}</td><td>${(m.tags || []).map((t) => TAG_TXT[t] || t).join(", ")}${m.suspicious ? ' <span class="flagtxt">◆</span>' : ""}</td></tr>`).join("")}</tbody></table></div></details>`;
+        <thead><tr><th class="num">Move</th><th>Side</th><th>SAN</th><th class="num">Eval</th><th class="num">Accuracy</th><th class="num">Loss (cp)</th><th class="num">Think (s)</th><th class="num">Difficulty</th><th class="num">Clock</th><th>Tags</th></tr></thead>
+        <tbody>${ms.map((m) => `<tr class="click" data-ply="${m.ply}"><td class="num">${Math.ceil(m.ply / 2)}</td><td><span class="side-dot ${m.side}"></span></td><td>${esc(m.san)}</td><td class="num">${evalText(m)}</td><td class="num">${fmt(m.accuracy)}</td><td class="num">${fmt(m.cp_loss, 0)}</td><td class="num">${fmt(m.think_s)}</td><td class="num">${fmt(m.swing)}</td><td class="num">${clock(m.clock_s)}</td><td>${(m.tags || []).map((t) => TAG_TXT[t] || t).join(", ")}${m.suspicious ? ' <span class="flagtxt">◆</span>' : ""}</td></tr>`).join("")}</tbody></table></div></details>`;
     const shown = state.line ? state.line.basePly : state.ply;
     const common = { moves: ms, cur: shown, side: state.side, onPick: goto, tip: moveTip };
+    const tvd = thinkChart($("#c-tvd"), {
+      points: ms.filter((m) => m.side === state.side).map((m) => ({ swing: m.swing, think: m.think_s, key: m.ply, seed: m.ply, m })),
+      edges: tEdges, curve: tCurve, color: tColor, name: g.sides[state.side].player, cur: shown,
+      tip: (p) => `${moveTip(p.m)}<br><span class="muted">difficulty: the opponent's move moved the win chance ${fmt(p.swing)} points</span>`,
+      onPick: (p) => goto(p.m.ply) });
+    $("#c-tvd-sum").innerHTML = thinkSentence(g.sides[state.side].player, tvd.stats, tEdges);
     chartHandles = [
       plyChart($("#c-win"), { ...common, kind: "line", height: 170, yMax: 100, yMin: 0, yTicks: [0, 25, 50, 75, 100], yFmt: (t) => t + "%", mid: 50,
         value: (m) => { const cp = cpOf(m); return cp == null ? null : winPct(cp); } }),
       plyChart($("#c-acc"), { ...common, kind: "bar", height: 120, yMax: 100, yMin: 0, yTicks: [0, 50, 100], value: (m) => m.accuracy }),
       plyChart($("#c-think"), { ...common, kind: "bar", height: 110, yMax: tMax, yMin: 0, yTicks: [0, Math.round(tMax / 2), tMax], clipAt: true, value: (m) => m.think_s }),
+      tvd,
     ];
     $$("tr[data-ply]", box).forEach((tr) => tr.addEventListener("click", () => goto(+tr.dataset.ply)));
   }
@@ -1547,17 +1785,47 @@ async function liveView(view) {
           <label class="small"><input type="checkbox" id="lv-arrow"> engine arrows</label>
           <button class="ghost small" id="lv-top">select top 4 by risk</button><button class="ghost small" id="lv-none">clear</button></div>
         <div class="livelist"><table class="t" id="lv"><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>
+        <h2 style="margin-top:14px">Players across games <span class="muted small" id="lp-count"></span></h2>
+        <p class="muted small">One game is weak evidence. The stream keeps each player's live games in one time control together (Spark state per player) and scores them like a player's month in the batch data.</p>
+        <div class="filters" style="margin:4px 0 8px"><label class="small"><input type="checkbox" id="lp-single"> show players with one game</label></div>
+        <div class="livelist short"><table class="t" id="lp"><tbody><tr><td class="empty">Loading…</td></tr></tbody></table></div>
+        <p class="muted small" id="lp-note"></p>
       </div>
       <div><div class="boards" id="boards"></div></div>
     </div>`;
+  let players = [], prules = null;
 
   async function loadList() {
+    loadPlayers();
     try {
       const d = await api("/api/live/games");
       rows = d.rows;
       $("#status").innerHTML = d.kafka ? `<span class="pulse"></span>live feed connected` : `live feed offline (Kafka down?)`;
       drawList();
     } catch (e) { $("#lv tbody").innerHTML = `<tr><td class="empty">${esc(e.message)}</td></tr>`; }
+  }
+  async function loadPlayers() {
+    try {
+      const d = await api("/api/live/players");
+      players = d.rows;
+      prules = d.rules;
+      drawPlayers();
+    } catch (e) { if ($("#lp")) $("#lp tbody").innerHTML = `<tr><td class="empty">${esc(e.message)}</td></tr>`; }
+  }
+  function drawPlayers() {
+    if (!$("#lp")) return;
+    const single = $("#lp-single").checked;
+    const multi = players.filter((r) => r.n_games >= 2);
+    const vis = single ? players : multi;
+    $("#lp-count").textContent = `${multi.length} with 2+ games`;
+    $("#lp-note").innerHTML = sessionNote(prules);
+    $("#lp tbody").innerHTML = vis.length ? vis.map((r) => `
+      <tr class="${r.alerted ? "alert-row" : ""}"><td><a href="#/player/${encodeURIComponent(r.player)}"><b>${esc(r.player)}</b></a> <span class="muted small">${esc(r.speed || "")}</span>
+        <div>${sessionGames(r)}</div>
+        <div class="muted small">${r.n_games} ${r.n_games === 1 ? "game" : "games"} · ${r.n_eval_moves} moves · ${sessionStatus(r)}</div>
+        ${(r.reasons || []).length && r.enough ? `<div>${r.reasons.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}</td>
+      <td class="num" style="vertical-align:top">${sessionRisk(r, prules)}</td></tr>`).join("")
+      : `<tr><td class="empty">${players.length ? "Nobody has two live games yet: tick “show players with one game”." : "No live player sessions in the last 3 hours."}</td></tr>`;
   }
   function drawList() {
     const showEnded = $("#lv-ended").checked;
@@ -1752,6 +2020,7 @@ async function liveView(view) {
   cleanup.push(() => document.removeEventListener("keydown", keys));
 
   $("#lv-ended").addEventListener("change", drawList);
+  $("#lp-single").addEventListener("change", drawPlayers);
   $("#lv-arrow").checked = arrowsOn;
   $("#lv-arrow").addEventListener("change", (e) => {
     arrowsOn = e.target.checked;

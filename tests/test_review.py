@@ -192,3 +192,16 @@ def test_live_tail_wakes_waiters_on_a_move():
     th.join(5)
     assert got["vers"] != seen and got["waited"] < 2.0
     assert tail.snapshot("abcdEFGH")["moves"][1]["clock_b"] == 60
+
+
+def test_difficulty_buckets_and_the_peer_think_curve():
+    edges = [R.difficulty_bucket(x) for x in (0.0, 0.49, 0.5, 1.99, 2.0, 9.9, 10.0, 55.0, None)]
+    assert edges == [0, 0, 1, 1, 2, 3, 4, 4, None]
+    rows = [{"speed": "blitz", "band": b, "bucket": k, "q25": 1.0, "q50": 2.0 + k, "q75": 4.0, "n": 100}
+            for b in (1600, 2000) for k in range(5) if not (b == 2000 and k == 4)]
+    curves = pd.DataFrame(rows)
+    c = R.think_curve_for(curves, "blitz", 2050)   # the 2000 band lacks a bucket: nearest full band is 1600
+    assert [x["band"] for x in c] == [1600] * 5
+    assert [x["q50"] for x in c] == [2.0, 3.0, 4.0, 5.0, 6.0]
+    assert R.think_curve_for(curves, "bullet", 1700) is None
+    assert R.think_curve_for(None, "blitz", 1700) is None

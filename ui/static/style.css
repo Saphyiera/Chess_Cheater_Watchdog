@@ -227,6 +227,11 @@ table.feat tr.ctx td { color: var(--text-secondary); }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--text-secondary); flex-wrap: wrap; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .legend i.dia { width: 9px; height: 9px; border-radius: 0; transform: rotate(45deg); background: var(--critical); border: 2px solid var(--surface-1); box-sizing: content-box; }
+.legend i.dot { width: 8px; height: 8px; border-radius: 50%; vertical-align: 0; }
+.legend i.ln { width: 14px; height: 2px; border-radius: 1px; vertical-align: 3px; }
+.legend i.dash { width: 14px; height: 0; border-radius: 0; border-top: 1.5px dashed var(--text-secondary); vertical-align: 3px; }
+.legend i.band { width: 12px; height: 10px; background: color-mix(in srgb, var(--text-secondary) 26%, transparent); }
+.chart-note { margin: 4px 0 0; max-width: 980px; }
 .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
   padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); white-space: nowrap; z-index: 5; display: none; }
 .tip b { font-weight: 650; }
@@ -243,6 +248,15 @@ table.feat tr.ctx td { color: var(--text-secondary); }
 .mini .reason { font-size: 12px; color: var(--text-secondary); min-height: 18px; margin-top: 4px; }
 .mini .foot { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; }
 .livelist { max-height: 70vh; overflow: auto; }
+.livelist.short { max-height: 42vh; }
+tr.alert-row td { background: color-mix(in srgb, var(--critical) 8%, transparent); }
+.gchip { display: inline-flex; align-items: center; font-size: 12px; padding: 0 6px; margin: 2px 4px 0 0; border-radius: 4px;
+  background: var(--surface-2); color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gchip:hover { outline: 1px solid var(--text-secondary); }
+.gchip.cur { outline: 2px solid var(--accent); }
+.gchip .side-dot { width: 8px; height: 8px; margin-right: 4px; }
+.session-box { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); }
+.session-box .gchip { background: var(--surface-1); }
 .livelist td { font-size: 13px; }
 .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; animation: p 1.6s infinite; }
 @keyframes p { 50% { opacity: .3; } }

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 410" width="720" height="410" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Speed-up vs cores, 3M games scanned</title><desc id="d">Speed-up of each batch job from 1 to 8 cores on 3M games scanned, against the ideal straight line.</desc>
+<rect width="720" height="410" rx="8" fill="#191919"/>
+<circle cx="65" cy="22" r="4.5" fill="#338ced"/>
+<text x="75" y="26" font-size="12.5" fill="#efefef">J1 parse PGN</text>
+<rect x="177.4" y="18" width="8" height="8" fill="#e76624"/>
+<text x="191.4" y="26" font-size="12.5" fill="#efefef">J3 features</text>
+<path d="M290.6 17 L295.6 22 L290.6 27 L285.6 22 Z" fill="#00a888"/>
+<text x="300.6" y="26" font-size="12.5" fill="#efefef">J4 baselines</text>
+<path d="M407.0 17 L412.0 26 L402.0 26 Z" fill="#d28e05"/>
+<text x="417.0" y="26" font-size="12.5" fill="#efefef">J5 train</text>
+<line x1="489.6" y1="22" x2="511.6" y2="22" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/><text x="517.6" y="26" font-size="12.5" fill="#efefef">ideal</text>
+<text x="8" y="50" font-size="12" fill="#9c9c9c">speed-up vs 1 core</text>
+<line x1="60.0" y1="358.0" x2="530.0" y2="358.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="52.0" y="362.0" font-size="12" fill="#9c9c9c" text-anchor="end">0×</text>
+<line x1="60.0" y1="284.5" x2="530.0" y2="284.5" stroke="#2a2a2a" stroke-width="1"/>
+<text x="52.0" y="288.5" font-size="12" fill="#9c9c9c" text-anchor="end">2×</text>
+<line x1="60.0" y1="211.0" x2="530.0" y2="211.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="52.0" y="215.0" font-size="12" fill="#9c9c9c" text-anchor="end">4×</text>
+<line x1="60.0" y1="137.5" x2="530.0" y2="137.5" stroke="#2a2a2a" stroke-width="1"/>
+<text x="52.0" y="141.5" font-size="12" fill="#9c9c9c" text-anchor="end">6×</text>
+<line x1="60.0" y1="64.0" x2="530.0" y2="64.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="52.0" y="68.0" font-size="12" fill="#9c9c9c" text-anchor="end">8×</text>
+<line x1="60.0" y1="358.0" x2="530.0" y2="358.0" stroke="#4a4a4a" stroke-width="1"/>
+<line x1="116.5" y1="358.0" x2="116.5" y2="362.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="116.5" y="377.0" font-size="12" fill="#9c9c9c" text-anchor="middle">1</text>
+<line x1="173.0" y1="358.0" x2="173.0" y2="362.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="173.0" y="377.0" font-size="12" fill="#9c9c9c" text-anchor="middle">2</text>
+<line x1="286.0" y1="358.0" x2="286.0" y2="362.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="286.0" y="377.0" font-size="12" fill="#9c9c9c" text-anchor="middle">4</text>
+<line x1="398.9" y1="358.0" x2="398.9" y2="362.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="398.9" y="377.0" font-size="12" fill="#9c9c9c" text-anchor="middle">6</text>
+<line x1="511.9" y1="358.0" x2="511.9" y2="362.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="511.9" y="377.0" font-size="12" fill="#9c9c9c" text-anchor="middle">8</text>
+<text x="295.0" y="400.0" font-size="12" fill="#9c9c9c" text-anchor="middle">cores (Spark local[N])</text>
+<polyline points="60.0,358.0 511.9,64.0" fill="none" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="505.9" y="56.0" font-size="12" fill="#9c9c9c" text-anchor="end">ideal: 8× on 8 cores</text>
+<polyline points="116.5,321.2 173.0,295.5 286.0,277.1 398.9,241.1 511.9,237.3" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="116.5,321.2 173.0,297.2 286.0,277.8 398.9,277.6 511.9,272.8" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="116.5,321.2 173.0,321.3 286.0,325.6 398.9,323.9 511.9,323.3" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="116.5,321.2 173.0,319.6 286.0,318.1 398.9,318.2 511.9,318.8" fill="none" stroke="#d28e05" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="116.5" cy="321.2" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>J1 parse PGN: 1 cores, 502 s, 1.00× the speed of 1 core</title></circle>
+<circle cx="173.0" cy="295.5" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>J1 parse PGN: 2 cores, 295 s, 1.70× the speed of 1 core</title></circle>
+<circle cx="286.0" cy="277.1" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>J1 parse PGN: 4 cores, 228 s, 2.20× the speed of 1 core</title></circle>
+<circle cx="398.9" cy="241.1" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>J1 parse PGN: 6 cores, 158 s, 3.18× the speed of 1 core</title></circle>
+<circle cx="511.9" cy="237.3" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>J1 parse PGN: 8 cores, 153 s, 3.28× the speed of 1 core</title></circle>
+<rect x="112.0" y="316.8" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>J3 features: 1 cores, 131 s, 1.00× the speed of 1 core</title></rect>
+<rect x="168.5" y="292.7" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>J3 features: 2 cores, 79 s, 1.65× the speed of 1 core</title></rect>
+<rect x="281.5" y="273.3" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>J3 features: 4 cores, 60 s, 2.18× the speed of 1 core</title></rect>
+<rect x="394.4" y="273.1" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>J3 features: 6 cores, 60 s, 2.19× the speed of 1 core</title></rect>
+<rect x="507.4" y="268.3" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>J3 features: 8 cores, 56 s, 2.32× the speed of 1 core</title></rect>
+<path d="M116.5 315.2 L122.5 321.2 L116.5 327.2 L110.5 321.2 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>J4 baselines: 1 cores, 10 s, 1.00× the speed of 1 core</title></path>
+<path d="M173.0 315.3 L179.0 321.3 L173.0 327.3 L167.0 321.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>J4 baselines: 2 cores, 10 s, 1.00× the speed of 1 core</title></path>
+<path d="M286.0 319.6 L292.0 325.6 L286.0 331.6 L280.0 325.6 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>J4 baselines: 4 cores, 11 s, 0.88× the speed of 1 core</title></path>
+<path d="M398.9 317.9 L404.9 323.9 L398.9 329.9 L392.9 323.9 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>J4 baselines: 6 cores, 10 s, 0.93× the speed of 1 core</title></path>
+<path d="M511.9 317.3 L517.9 323.3 L511.9 329.3 L505.9 323.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>J4 baselines: 8 cores, 10 s, 0.94× the speed of 1 core</title></path>
+<path d="M116.5 315.2 L122.5 325.8 L110.5 325.8 Z" fill="#d28e05" stroke="#191919" stroke-width="2"><title>J5 train: 1 cores, 94 s, 1.00× the speed of 1 core</title></path>
+<path d="M173.0 313.6 L179.0 324.1 L167.0 324.1 Z" fill="#d28e05" stroke="#191919" stroke-width="2"><title>J5 train: 2 cores, 90 s, 1.04× the speed of 1 core</title></path>
+<path d="M286.0 312.1 L292.0 322.6 L280.0 322.6 Z" fill="#d28e05" stroke="#191919" stroke-width="2"><title>J5 train: 4 cores, 87 s, 1.09× the speed of 1 core</title></path>
+<path d="M398.9 312.2 L404.9 322.7 L392.9 322.7 Z" fill="#d28e05" stroke="#191919" stroke-width="2"><title>J5 train: 6 cores, 87 s, 1.08× the speed of 1 core</title></path>
+<path d="M511.9 312.8 L517.9 323.3 L505.9 323.3 Z" fill="#d28e05" stroke="#191919" stroke-width="2"><title>J5 train: 8 cores, 88 s, 1.07× the speed of 1 core</title></path>
+<text x="523.9" y="241.3" font-size="12.5" fill="#efefef">J1 parse PGN <tspan font-weight="600">3.3×</tspan></text>
+<text x="523.9" y="276.8" font-size="12.5" fill="#efefef">J3 features <tspan font-weight="600">2.3×</tspan></text>
+<line x1="517.9" y1="323.3" x2="521.9" y2="333.8" stroke="#9c9c9c" stroke-width="1"/>
+<text x="523.9" y="337.8" font-size="12.5" fill="#efefef">J4 baselines <tspan font-weight="600">0.9×</tspan></text>
+<text x="523.9" y="322.8" font-size="12.5" fill="#efefef">J5 train <tspan font-weight="600">1.1×</tspan></text>
+</svg>

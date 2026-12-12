@@ -23,6 +23,10 @@ LABELS = {**READABLE, "acc_opening": "accuracy, opening", "acc_middlegame": "acc
           "instant_critical": "instant replies in sharp positions", "time_used_pct": "share of clock used"}
 PERCENT = {"pct_best", "pct_blunder", "instant_critical", "time_used_pct"}
 Z_FLAG = 1.5   # a feature this many standard deviations towards "engine-like" is highlighted
+# Think time vs difficulty chart: buckets of `swing`, how many points the opponent's last move moved
+# the mover's win chance (the difficulty measure of think_diff_corr). Edges from the June data: about
+# 30% of moves are under 0.5 and 10% over 10 (CRITICAL_SWING) in every time control.
+DIFFICULTY_EDGES = [0.5, 2.0, 5.0, F.CRITICAL_SWING]
 
 
 def _num(x):
@@ -184,6 +188,29 @@ def engine_pass(moves: list[dict], start_fen: str | None = None, fill_evals: boo
 MOVE_FIELDS = ["ply", "side", "san", "uci", "fen", "eval_cp", "mate", "clock_s", "think_s", "win_pct",
                "win_drop", "accuracy", "cp_loss", "phase", "win_before", "swing", "tags", "suspicious",
                "engine_best", "engine_best_san", "engine_match", "best_after"]
+
+
+def difficulty_bucket(swing) -> int | None:
+    """Index of the DIFFICULTY_EDGES bucket of a swing (0 = calm ... len(edges) = sharp)."""
+    s = _num(swing)
+    if s is None:
+        return None
+    return next((i for i, edge in enumerate(DIFFICULTY_EDGES) if s < edge), len(DIFFICULTY_EDGES))
+
+
+def think_curve_for(curves: pd.DataFrame | None, speed: str | None, elo) -> list[dict] | None:
+    """Similar players' think time per difficulty bucket (J7's quartiles) for one time control and
+    rating band. A band missing a bucket borrows the nearest band that has them all."""
+    band = cm.rating_band(_num(elo))
+    if curves is None or curves.empty or speed is None or band is None:
+        return None
+    sp = curves[curves["speed"] == speed]
+    for b in sorted(sp["band"].unique(), key=lambda x: (abs(int(x) - band), int(x))):
+        rows = sp[sp["band"] == b].sort_values("bucket")
+        if len(rows) == len(DIFFICULTY_EDGES) + 1:
+            return [{"bucket": int(r["bucket"]), "q25": float(r["q25"]), "q50": float(r["q50"]),
+                     "q75": float(r["q75"]), "n": int(r["n"]), "band": int(b)} for r in rows.to_dict("records")]
+    return None
 
 
 def peers_for(baselines: pd.DataFrame | None, speed: str | None, elo) -> dict[str, dict]:

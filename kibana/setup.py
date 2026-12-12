@@ -1,8 +1,8 @@
-"""Builds the Kibana dashboard (8 panels from the deep dive) as saved objects and imports it.
+"""Builds the Kibana dashboard (8 charts from the deep dive, 3 live tables) as saved objects and imports it.
 
 Writes kibana/dashboard.ndjson (commit it: it is the exported dashboard) and POSTs it to
 Kibana's saved objects import API. Charts are Vega-Lite specs querying Elasticsearch directly;
-the live table is a saved search.
+the live tables (games, alerts, player sessions) are saved searches.
 
     python -m kibana.setup                    # KIBANA_URL defaults to http://kibana:5601 in Docker
 """
@@ -69,14 +69,17 @@ PANELS = {
             "tooltip": [{"field": "_source.flag_rate", "format": ".1%", "title": "flagged"},
                         {"field": "_source.checked", "title": "players checked"}]},
     }),
+    # one data source for both views: Kibana's Vega fails ("Error") on a concat whose views each
+    # query Elasticsearch themselves
     "when": ("When: share of games by flagged players", {
         "$schema": SCHEMA,
+        "data": hits("stats-daily", {"terms": {"kind": ["hour", "weekday"]}}),
         "hconcat": [
-            {"data": hits("stats-daily", term("kind", "hour")), "mark": "bar", "width": 360,
+            {"transform": [{"filter": "datum._source.kind == 'hour'"}], "mark": "bar", "width": 360,
              "encoding": {"x": {"field": "_source.hour", "type": "ordinal", "title": "hour (UTC)"},
                           "y": {"field": "_source.flag_rate", "type": "quantitative", "title": "flagged share",
                                 "axis": {"format": ".1%"}}}},
-            {"data": hits("stats-daily", term("kind", "weekday")), "mark": "bar", "width": 200,
+            {"transform": [{"filter": "datum._source.kind == 'weekday'"}], "mark": "bar", "width": 200,
              "encoding": {"x": {"field": "_source.weekday", "type": "ordinal", "title": "weekday (1 = Sun)"},
                           "y": {"field": "_source.flag_rate", "type": "quantitative", "title": None,
                                 "axis": {"format": ".1%"}}}}],
@@ -139,14 +142,25 @@ PANELS = {
 DATA_VIEWS = {
     "dv-live": ("game-scores-live", "ts"), "dv-alerts": ("alerts", "ts"),
     "dv-players": ("player-scores", "scored_at"), "dv-stats": ("stats-daily", "date"),
-    "dv-metrics": ("model-metrics", "ts"),
+    "dv-metrics": ("model-metrics", "ts"), "dv-sessions": ("player-sessions-live", "ts"),
 }
+
+# saved searches: (id, title, data view, columns)
+SEARCHES = [
+    ("live", "Live watch: games by risk score", "dv-live",
+     ["risk_score", "player_hash", "speed", "ply", "acc_mean", "reasons", "url", "latency_s"]),
+    ("alerts", "Live alerts (kind: game or player)", "dv-alerts",
+     ["kind", "risk_score", "player_hash", "speed", "n_games", "reasons", "url"]),
+    ("sessions", "Live player sessions: each player's live games scored together", "dv-sessions",
+     ["risk_score", "player_hash", "speed", "n_games", "n_eval_moves", "reasons", "alerted", "closed"]),
+]
 
 LAYOUT = [  # (panel id, x, y, w, h) on Kibana's 48-column grid
     ("overview", 0, 0, 24, 8), ("where", 24, 0, 24, 14), ("live", 0, 8, 24, 14),
-    ("when", 0, 22, 24, 12), ("alerts", 24, 14, 24, 8), ("accuracy", 24, 22, 24, 12),
-    ("clock", 0, 34, 24, 14), ("switch", 24, 34, 24, 14), ("model_pr", 0, 48, 24, 14),
-    ("model_imp", 24, 48, 24, 14),
+    ("alerts", 24, 14, 24, 8), ("sessions", 0, 22, 48, 10),
+    ("when", 0, 32, 24, 12), ("accuracy", 24, 32, 24, 12),
+    ("clock", 0, 44, 24, 14), ("switch", 24, 44, 24, 14), ("model_pr", 0, 58, 24, 14),
+    ("model_imp", 24, 58, 24, 14),
 ]
 
 
@@ -163,10 +177,7 @@ def build_objects() -> list[dict]:
                      "attributes": {"title": title, "visState": json.dumps(vis_state), "uiStateJSON": "{}",
                                     "description": "", "kibanaSavedObjectMeta": {"searchSourceJSON": empty_search}},
                      "references": []})
-    for sid, title, dv, cols in (
-            ("live", "Live watch: games by risk score", "dv-live",
-             ["risk_score", "player_hash", "speed", "ply", "acc_mean", "reasons", "url", "latency_s"]),
-            ("alerts", "Live alerts", "dv-alerts", ["risk_score", "player_hash", "speed", "reasons", "url"])):
+    for sid, title, dv, cols in SEARCHES:
         ss = json.dumps({"query": {"query": "", "language": "kuery"}, "filter": [],
                          "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.index"})
         objs.append({"type": "search", "id": f"search-{sid}",
@@ -176,7 +187,8 @@ def build_objects() -> list[dict]:
                                      "type": "index-pattern", "id": dv}]})
     panels, refs = [], []
     for i, (pid, x, y, w, h) in enumerate(LAYOUT, start=1):
-        kind, ref_id = ("search", f"search-{pid}") if pid in ("live", "alerts") else ("visualization", f"vis-{pid}")
+        searches = {s[0] for s in SEARCHES}
+        kind, ref_id = ("search", f"search-{pid}") if pid in searches else ("visualization", f"vis-{pid}")
         panels.append({"type": kind, "panelIndex": str(i), "panelRefName": f"panel_{i}", "embeddableConfig": {},
                        "gridData": {"x": x, "y": y, "w": w, "h": h, "i": str(i)}})
         refs.append({"name": f"panel_{i}", "type": kind, "id": ref_id})

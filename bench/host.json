@@ -1,0 +1,9 @@
+{
+  "cpu_model": "12th Gen Intel(R) Core(TM) i5-12450H",
+  "cpus": 12,
+  "mem_gb": 7.6,
+  "spark": "Spark 3.5.10 (git revision 8ae0c67e04f) built for Hadoop 3.3.4",
+  "python": "3.10.12",
+  "kernel": "5.15.167.4-microsoft-standard-WSL2",
+  "recorded_at": "2026-12-12T05:09:27+00:00"
+}

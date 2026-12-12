@@ -1,0 +1,20 @@
+{
+  "ext4": {
+    "fs": "ext4",
+    "path": "/bench",
+    "write_mb_s": 904,
+    "read_mb_s": 2706,
+    "small_file_ms": 0.04,
+    "stat_ms": 0.001,
+    "measured_at": "2026-12-12T04:39:57+00:00"
+  },
+  "9p": {
+    "fs": "9p",
+    "path": "/data/bench",
+    "write_mb_s": 103,
+    "read_mb_s": 120,
+    "small_file_ms": 8.47,
+    "stat_ms": 2.542,
+    "measured_at": "2026-12-12T05:09:36+00:00"
+  }
+}

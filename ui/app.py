@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from common import chessmath as cm
 from common import config, engine, storage
 from common import review as R
+from common import sessions as S
 from ui.investigate import Investigator
 from ui.live_tail import LiveTail
 
@@ -52,12 +53,24 @@ async def lifespan(_app):
     TAIL.stop()
 
 
+class RevalidatedStatic(StaticFiles):
+    """The page's code and styles are checked again on every load (a 304 when unchanged), so a new
+    app.js is used at once rather than after the browser's own guess at how long to cache it."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        if path.endswith((".js", ".css", ".html")):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 app = FastAPI(title="Chess Cheater Watchdog review", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
 
 _db = None
 _db_lock = threading.Lock()
 _baselines: tuple[float, pd.DataFrame | None] = (0.0, None)
+_curves: tuple[float, pd.DataFrame | None] = (0.0, None)
 
 
 def db():
@@ -80,6 +93,32 @@ def baselines() -> pd.DataFrame | None:
         df = pd.DataFrame(rows) if rows else None
         _baselines = (time.time(), df)
     return df
+
+
+def think_curves() -> pd.DataFrame | None:
+    """Similar players' think time per difficulty bucket, written by J7, cached for 10 minutes."""
+    global _curves
+    ts, df = _curves
+    if df is None or time.time() - ts > 600:
+        rows = list(db().review_think_curves.find({}, {"_id": 0}))
+        df = pd.DataFrame(rows) if rows else None
+        _curves = (time.time(), df)
+    return df
+
+
+def think_points(d, games: list[dict]) -> list[dict]:
+    """A player's moves in the listed games (one side each) as points for the think time chart."""
+    side = {g["game_id"]: g["side"] for g in games}
+    docs = d.review_games.find({"_id": {"$in": list(side)}},
+                               {"moves.ply": 1, "moves.side": 1, "moves.san": 1, "moves.swing": 1,
+                                "moves.think_s": 1, "meta.utc_ts": 1})
+    out = []
+    for doc in docs:
+        for m in doc.get("moves", []):
+            if m.get("side") == side[doc["_id"]] and m.get("swing") is not None and m.get("think_s") is not None:
+                out.append({"game_id": doc["_id"], "ply": m["ply"], "san": m.get("san"), "swing": m["swing"],
+                            "think_s": m["think_s"], "utc_ts": (doc.get("meta") or {}).get("utc_ts")})
+    return out
 
 
 INV = Investigator(lambda: db(), lambda: baselines())
@@ -151,14 +190,19 @@ def player(name: str):
     label = d.labels.find_one({"_id": name}) or {}
     since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_WINDOW_S)
     live = list(d.live_games.find({"$or": [{"white": name}, {"black": name}], "updated_at": {"$gte": since}},
-                                  {"moves": 0, "risk_hist": 0}))
-    if not entries and not profiles and not live:
+                                  {"moves": 0, "risk_hist": 0}).sort("updated_at", -1))
+    sessions = [_session_row(s) for s in d.live_players.find({"player": name}, SESSION_PROJ).sort("last_ts", -1)]
+    if not entries and not profiles and not live and not sessions:
         raise HTTPException(404, "player not in the review data")
     review = d.reviews.find_one({"player": name}) or {}
-    return {"player": name, "entries": entries, "profiles": profiles,
+    curves = think_curves()
+    for e in entries:
+        e["think_curve"] = R.think_curve_for(curves, e.get("speed"), e.get("band"))
+        e["think_points"] = think_points(d, e.get("games", []))
+    return {"player": name, "entries": entries, "profiles": profiles, "difficulty_edges": R.DIFFICULTY_EDGES,
             "label": {k: _iso(label.get(k)) for k in ("tos_violation", "disabled", "created_at", "checked_at")},
             "review": {k: _iso(review.get(k)) for k in ("decision", "note", "decided_at", "history")},
-            "live": [_live_row(g) for g in live]}
+            "live": [_live_row(g) for g in live], "sessions": sessions, "session_rules": SESSION_RULES}
 
 
 class Decision(BaseModel):
@@ -207,6 +251,9 @@ def game(game_id: str):
                                 "disabled": prof.get("disabled"), "source": "investigation"}
     view["decisions"] = {p: {k: _iso(v) for k, v in d.items() if k != "history"}
                          for p, d in decisions_for(players).items()}
+    curves = think_curves()
+    view["think_curves"] = {s: R.think_curve_for(curves, speed, view["sides"][s].get("elo")) for s in ("w", "b")}
+    view["difficulty_edges"] = R.DIFFICULTY_EDGES
     return view
 
 
@@ -246,6 +293,13 @@ def live_view(game_id: str) -> dict | None:
                                for s in ("w", "b")},
                     "risk_hist": doc.get("risk_hist", {}), "updated_at": _iso(doc.get("updated_at")),
                     "alert_threshold": config.alert_threshold(), "clock": clock}
+    # each player's live session that includes this game (the streaming job's per-player state)
+    view["sessions"] = {}
+    for s, who in (("w", meta.get("white")), ("b", meta.get("black"))):
+        ses = db().live_players.find_one({"player": who, "games.game_id": game_id}, SESSION_PROJ,
+                                         sort=[("last_ts", -1)]) if who else None
+        view["sessions"][s] = _session_row(ses) if ses else None
+    view["session_rules"] = SESSION_RULES
     view["now"] = time.time()
     return view
 
@@ -285,6 +339,36 @@ def live_games(hours: float = 3.0):
     rows = [_live_row(docs.get(gid, {"_id": gid}), tails.get(gid)) for gid in set(docs) | set(tails)]
     rows.sort(key=lambda r: (r["ended"], -max(r["risk_w"] or 0, r["risk_b"] or 0)))
     return {"rows": rows, "kafka": TAIL.ok}
+
+
+SESSION_PROJ = {"risk_hist": 0, "features": 0}
+SESSION_RULES = {"min_games": S.MIN_GAMES_FOR_ALERT, "min_moves": S.MIN_MOVES_FOR_ALERT, "gap_s": S.SESSION_GAP_S,
+                 "max_games": S.MAX_GAMES}
+
+
+def _session_row(s: dict) -> dict:
+    """A live player session as the screens show it (see common.sessions)."""
+    n_games, n_moves = int(s.get("n_games") or 0), int(s.get("n_eval_moves") or 0)
+    return {"session_id": s["_id"], "player": s.get("player"), "speed": s.get("speed"), "n_games": n_games,
+            "n_eval_moves": n_moves, "risk": s.get("risk"), "reasons": s.get("reasons", []),
+            "games": s.get("games", []), "first_ts": s.get("first_ts"), "last_ts": s.get("last_ts"),
+            "idle_s": round(time.time() - s["last_ts"]) if s.get("last_ts") else None,
+            "closed": bool(s.get("closed")), "alerted": bool(s.get("alerted")),
+            "enough": n_games >= S.MIN_GAMES_FOR_ALERT and n_moves >= S.MIN_MOVES_FOR_ALERT,
+            "model_version": s.get("model_version"), "updated_at": _iso(s.get("updated_at"))}
+
+
+@app.get("/api/live/players")
+def live_players(hours: float = 3.0, limit: int = 100):
+    """Live player sessions: each player's live games scored together by the streaming job.
+    Alerted first, then sessions with enough games and moves to judge, then by risk. A session counts
+    when its last move is recent: closing an old session (as after a restart of the stream) updates it
+    without bringing it back."""
+    since = datetime.now(timezone.utc).timestamp() - hours * 3600
+    rows = [_session_row(s) for s in db().live_players.find({"last_ts": {"$gte": since}}, SESSION_PROJ)]
+    rows.sort(key=lambda r: (not r["alerted"], not r["enough"], r["n_games"] < 2, r["closed"], -(r["risk"] or 0)))
+    return {"rows": rows[:limit], "n": len(rows), "multi": sum(r["n_games"] >= 2 for r in rows),
+            "rules": SESSION_RULES}
 
 
 def live_clock(moves: list[dict], base_s, ended: bool) -> dict:

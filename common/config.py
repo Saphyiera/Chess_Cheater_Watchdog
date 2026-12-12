@@ -17,8 +17,9 @@ DATA_DIR = Path(_env("DATA_DIR", str(REPO_ROOT / "data")))
 RAW_DIR = DATA_DIR / "raw"
 CHUNK_DIR = DATA_DIR / "staging" / "chunks"
 PLAYERS_DIR = DATA_DIR / "staging" / "players"
-LAKE_DIR = DATA_DIR / "lake"
-MODELS_DIR = DATA_DIR / "models"
+# the scaling benchmark (tools/benchmark.py) points these elsewhere so its runs never touch the real lake
+LAKE_DIR = Path(_env("LAKE_DIR", str(DATA_DIR / "lake")))
+MODELS_DIR = Path(_env("MODELS_DIR", str(DATA_DIR / "models")))
 LABELS_JSONL_DIR = DATA_DIR / "labels"
 
 MONGO_URI = _env("MONGO_URI", "mongodb://localhost:27017")
@@ -65,6 +66,7 @@ ALL_TOPICS = [T_GAME_EVENTS, T_MOVES_LIVE, T_GAMES_FINISHED, T_MOVES_EVALUATED, 
 # Elasticsearch indices
 IX_PLAYER_SCORES = "player-scores"
 IX_GAME_SCORES_LIVE = "game-scores-live"
+IX_PLAYER_SESSIONS_LIVE = "player-sessions-live"
 IX_ALERTS = "alerts"
 IX_STATS_DAILY = "stats-daily"
 IX_MODEL_METRICS = "model-metrics"

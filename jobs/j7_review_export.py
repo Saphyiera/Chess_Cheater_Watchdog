@@ -4,6 +4,8 @@ For the top-risk players of a month (scored exactly as J6 does) it writes to Mon
   * review_queue     : one entry per player x time control: risk, reasons, Lichess label, their games
   * review_games     : each listed game, replayed (FEN per move), tagged, with features vs peers
   * review_baselines : game-level peer mean/std per time control x rating band (the live game page uses it too)
+  * review_think_curves : how long players not flagged by Lichess think as positions get sharper, per
+                       time control x rating band (quartiles of think time per difficulty bucket)
 Reviewer decisions live in `reviews` and are never touched here, so a rerun keeps them.
 
     spark-submit jobs/j7_review_export.py --month 2026-06 --top 300 --games 8
@@ -22,6 +24,43 @@ from common import models as M
 from common import review as R
 from common.spark import get_spark, lake_path
 from jobs.j6_score_publish import _clean, score_month
+
+
+def think_curves(spark, month: str, labels: pd.DataFrame, min_moves: int = 30) -> pd.DataFrame:
+    """Quartiles of think time per time control x rating band x difficulty bucket (R.DIFFICULTY_EDGES).
+
+    Difficulty is the swing of common.features: how much the opponent's last move changed the mover's
+    win chance (win chance before this move minus after the mover's own previous move). Moves of
+    players flagged by Lichess are left out; cells with fewer than min_moves moves are dropped.
+    """
+    from pyspark.sql import Window
+    from pyspark.sql import functions as fn
+
+    games = (spark.read.parquet(lake_path("games")).where(fn.col("month") == month)
+             .select("game_id", "white", "black", "white_elo", "black_elo"))
+    m = (spark.read.parquet(lake_path("moves")).where(fn.col("month") == month)
+         .select("game_id", "side", "ply", "speed", "win_pct", "win_drop", "think_s").join(games, "game_id"))
+    white = fn.col("side") == "w"
+    m = (m.withColumn("player", fn.when(white, fn.col("white")).otherwise(fn.col("black")))
+          .withColumn("elo", fn.when(white, fn.col("white_elo")).otherwise(fn.col("black_elo"))))
+    prev = fn.lag("win_pct").over(Window.partitionBy("game_id", "side").orderBy("ply"))
+    m = m.withColumn("swing", fn.abs(fn.col("win_pct") + fn.col("win_drop") - prev))
+    m = m.where(fn.col("swing").isNotNull() & fn.col("think_s").isNotNull() & fn.col("elo").isNotNull())
+    flagged = labels.loc[labels["label"] == 1, ["player"]].drop_duplicates()
+    if len(flagged):
+        m = m.join(fn.broadcast(spark.createDataFrame(flagged)), "player", "left_anti")
+    bucket = fn.lit(len(R.DIFFICULTY_EDGES))
+    for i, edge in reversed(list(enumerate(R.DIFFICULTY_EDGES))):
+        bucket = fn.when(fn.col("swing") < edge, fn.lit(i)).otherwise(bucket)
+    band = fn.greatest(fn.lit(600), fn.least(fn.lit(2800), (fn.floor(fn.col("elo") / 200) * 200).cast("int")))
+    out = (m.withColumn("bucket", bucket).withColumn("band", band)
+           .groupBy("speed", "band", "bucket")
+           .agg(fn.percentile_approx("think_s", [0.25, 0.5, 0.75], 1000).alias("q"), fn.count("*").alias("n"))
+           .where(fn.col("n") >= min_moves)
+           .toPandas())
+    out[["q25", "q50", "q75"]] = pd.DataFrame(out.pop("q").tolist(), index=out.index).astype(float)
+    out["month"] = month
+    return out
 
 
 def main():
@@ -62,6 +101,7 @@ def main():
         pass
     moves = moves.join(fn.broadcast(ids), "game_id").toPandas()
     both_sides = gf_all.join(fn.broadcast(ids), "game_id").toPandas()   # opponent's features too
+    curves = think_curves(spark, args.month, labels)
     spark.stop()
 
     now = datetime.now(timezone.utc).isoformat()
@@ -117,10 +157,15 @@ def main():
                                    ordered=False)
     db.review_baselines.delete_many({})
     db.review_baselines.insert_many([_clean({**b, "band": int(b["band"])}) for b in baselines.to_dict("records")])
+    db.review_think_curves.delete_many({})
+    if len(curves):
+        db.review_think_curves.insert_many([_clean({**c, "band": int(c["band"]), "bucket": int(c["bucket"]),
+                                                    "n": int(c["n"])}) for c in curves.to_dict("records")])
     db.review_queue.create_index([("month", 1), ("rank", 1)])
     db.reviews.create_index("decided_at")
     print(f"review_queue: {len(queue_docs)}; review_games: {len(game_docs)}; "
-          f"review_baselines: {len(baselines)} rows; alert threshold {config.alert_threshold()}")
+          f"review_baselines: {len(baselines)} rows; review_think_curves: {len(curves)} cells; "
+          f"alert threshold {config.alert_threshold()}")
 
 
 if __name__ == "__main__":

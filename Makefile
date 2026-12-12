@@ -11,7 +11,7 @@ SPARK        ?= spark://spark-master:7077
 SUBMIT        = docker compose run --rm jobs spark-submit --master $(SPARK) --driver-memory 1500m --executor-memory 2500m
 
 .PHONY: help env build up batch-up serve-up stream-up down ps logs topics ingest labels parse evals features review ui \
-        baselines train score batch stream kibana test lint sync-gcs clean-staging
+        baselines train score batch bench bench-report stream kibana test lint sync-gcs clean-staging
 
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | column -t -s "$$(printf '\t')"
@@ -71,6 +71,12 @@ review:         ## J7 review queue + game pages for the web app (MongoDB)
 	$(SUBMIT) jobs/j7_review_export.py --month $(SCORE_MONTH)
 
 batch: parse evals features baselines train score review   ## the whole batch layer
+
+bench:          ## scaling benchmark of J1 J3 J4 J5, lake on a Docker volume (stop stream and serve first; ~1 h) -> docs/benchmark.md
+	docker compose run --rm -v cheater-hunter-bench:/bench jobs python -m tools.benchmark --bench-dir /bench
+
+bench-report:   ## rewrite docs/benchmark.md and its charts from bench/results.jsonl
+	docker compose run --rm --no-deps jobs python -m tools.benchmark --report
 
 ui:             ## review web app -> http://localhost:8088
 	docker compose --profile serve up -d ui

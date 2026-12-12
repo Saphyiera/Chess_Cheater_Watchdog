@@ -40,6 +40,8 @@ def ensure_mongo_indexes(db) -> None:
     db.watchlist.create_index("score")
     db.player_profiles.create_index([("player", 1), ("speed", 1)], unique=True)
     db.live_games.create_index("updated_at", expireAfterSeconds=6 * 3600)
+    db.live_players.create_index("updated_at", expireAfterSeconds=24 * 3600)
+    db.live_players.create_index([("player", 1), ("last_ts", -1)])
 
 
 # ---------------------------------------------------------------- labels
@@ -105,9 +107,14 @@ INDEX_MAPPINGS = {
         "model_version": "keyword", "ts": "date", "url": "keyword", "latency_s": "float",
         "source": "keyword", "ended": "boolean",
     },
+    config.IX_PLAYER_SESSIONS_LIVE: {
+        "player_hash": "keyword", "speed": "keyword", "n_games": "integer", "n_eval_moves": "integer",
+        "risk_score": "float", "reasons": "keyword", "ts": "date", "closed": "boolean", "alerted": "boolean",
+        "model_version": "keyword",
+    },
     config.IX_ALERTS: {
-        "game_id": "keyword", "player_hash": "keyword", "speed": "keyword", "risk_score": "float",
-        "reasons": "keyword", "ts": "date", "url": "keyword",
+        "kind": "keyword", "game_id": "keyword", "player_hash": "keyword", "speed": "keyword", "risk_score": "float",
+        "reasons": "keyword", "ts": "date", "url": "keyword", "n_games": "integer", "n_eval_moves": "integer",
     },
     config.IX_STATS_DAILY: {
         "kind": "keyword", "speed": "keyword", "band": "integer", "hour": "integer",
@@ -128,9 +135,18 @@ INDEX_MAPPINGS = {
 def ensure_es_indices(es=None) -> None:
     es = es or es_client()
     for index, fields in INDEX_MAPPINGS.items():
+        props = {k: {"type": v} for k, v in fields.items()}
         if not es.indices.exists(index=index):
-            es.indices.create(index=index, mappings={"properties": {k: {"type": v} for k, v in fields.items()}},
+            es.indices.create(index=index, mappings={"properties": props},
                               settings={"number_of_shards": 1, "number_of_replicas": 0})
+            continue
+        try:   # an index from an older version: add the fields it lacks (existing ones cannot change)
+            have = es.indices.get_mapping(index=index)[index]["mappings"].get("properties", {})
+            new = {k: v for k, v in props.items() if k not in have}
+            if new:
+                es.indices.put_mapping(index=index, properties=new)
+        except Exception as exc:  # noqa: BLE001 - keep going: dynamic mapping still takes the documents
+            log.warning("%s: could not add fields to the mapping: %s", index, str(exc)[:200])
 
 
 def es_bulk(index: str, docs: Iterable[dict], id_field: str | None = None, es=None) -> int:
