@@ -51,7 +51,7 @@ else:
 def analyse(board: chess.Board, nodes: int | None = None, multipv: int = 1) -> dict:
     """Evaluation and the engine's best move(s), White's point of view.
 
-    Returns {cp, mate, best (uci of the top move), lines: [{cp, mate, uci}] best first}.
+    Returns {cp, mate, best (uci of the top move), lines: [{cp, mate, uci, pv}] best first}.
     Game-over positions: checkmate = mate in 1 for the side that delivered it, others = 0.00; no moves.
     """
     if board.is_checkmate():
@@ -66,7 +66,7 @@ def analyse(board: chess.Board, nodes: int | None = None, multipv: int = 1) -> d
         pv = info.get("pv") or []
         lines.append({"cp": None if score.is_mate() else float(score.score()),
                       "mate": score.mate() if score.is_mate() else None,
-                      "uci": pv[0].uci() if pv else None})
+                      "uci": pv[0].uci() if pv else None, "pv": [m.uci() for m in pv[:10]]})
     top = lines[0]
     return {"cp": top["cp"], "mate": top["mate"], "best": top["uci"], "lines": lines}
 

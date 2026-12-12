@@ -1,5 +1,7 @@
 /* Chess Cheater Watchdog review app: plain JS, no libraries.
-   Views: #/ (queue), #/player/<name>, #/game/<id>[?side=w|b], #/live */
+   Views: #/ (queue), #/player/<name>, #/game/<id>[?side=w|b][&puzzle=1], #/live, #/investigate[/<name>]
+   Boards: pieces slide, can be dragged or clicked; on a live game your moves are a prediction (light
+   board) and you are alerted when the player moves; on a finished game they are an analysis line. */
 "use strict";
 
 // ------------------------------------------------------------------ helpers
@@ -74,66 +76,200 @@ function evalText(m) {
   return (m.eval_cp > 0 ? "+" : "") + (m.eval_cp / 100).toFixed(1);
 }
 
-// ------------------------------------------------------------------ board
-// Original piece set (flat, chunky, softly shaded), drawn on a 100x100 grid and defined once as
-// <symbol>s in a hidden <svg>; boards place them with <use>. Board colours: green/cream.
-const PIECE_BASE = `<path d="M24,82 h52 a4,4 0 0 1 4,4 v5 h-60 v-5 a4,4 0 0 1 4,-4 z"/>`;
-const PIECES = {
-  p: `<circle cx="50" cy="27" r="12"/>
-      <path d="M41,45 h18 c0,13 6,24 13,37 h-44 c7,-13 13,-24 13,-37 z"/>
-      <path d="M36,40 h28 a3.5,3.5 0 0 1 0,7 h-28 a3.5,3.5 0 0 1 0,-7 z"/>${PIECE_BASE}`,
-  r: `<path d="M28,16 h10 v8 h7 v-8 h10 v8 h7 v-8 h10 v19 l-6,6 v30 l6,6 v5 h-44 v-5 l6,-6 v-30 l-6,-6 z"/>
-      <path class="dt" d="M34,41 h32 M34,71 h32"/>${PIECE_BASE}`,
-  n: `<path d="M66,82 H29 C29,71 35,63 45,57 C41,55 35,57 29,61 C24,64 19,61 19,56 C19,49 26,43 32,37 C36,29 40,24 46,20 L44,10 L53,16 C56,13 60,12 62,14 L61,20 C74,27 80,42 78,59 C77,69 72,77 66,82 Z"/>
-      <path class="dt" d="M61,22 C69,31 73,45 71,62"/>
-      <circle class="eye" cx="43" cy="31" r="3"/><circle class="eye" cx="25" cy="53" r="1.8"/>${PIECE_BASE}`,
-  b: `<circle cx="50" cy="13" r="5.5"/>
-      <path d="M50,19 C35,31 33,46 39,57 H61 C67,46 65,31 50,19 Z"/>
-      <path class="dt" d="M55,31 L46,45"/>
-      <path d="M35,56 h30 a3.5,3.5 0 0 1 0,7 h-30 a3.5,3.5 0 0 1 0,-7 z"/>
-      <path d="M40,63 h20 c0,8 4,14 11,19 h-42 c7,-5 11,-11 11,-19 z"/>${PIECE_BASE}`,
-  q: `<circle cx="17" cy="30" r="5.5"/><circle cx="35" cy="21" r="5.5"/><circle cx="50" cy="16" r="5.5"/><circle cx="65" cy="21" r="5.5"/><circle cx="83" cy="30" r="5.5"/>
-      <path d="M19,34 L31,63 H69 L81,34 L65,49 L64,26 L56,47 L50,21 L44,47 L36,26 L35,49 Z"/>
-      <path d="M31,63 h38 l3,8 h-44 z"/>
-      <path d="M28,71 h44 c0,4 2,8 6,11 h-56 c4,-3 6,-7 6,-11 z"/>${PIECE_BASE}`,
-  k: `<path d="M46.5,5 h7 v7 h7 v7 h-7 v8 h-7 v-8 h-7 v-7 h7 z"/>
-      <path d="M50,44 C45,36 42,32 50,27 C58,32 55,36 50,44 Z"/>
-      <path d="M22,45 C22,32 40,30 50,42 C60,30 78,32 78,45 C78,55 70,60 68,64 H32 C30,60 22,55 22,45 Z"/>
-      <path class="dt" d="M50,42 V64"/>
-      <path d="M32,64 h36 l3,7 h-42 z"/>
-      <path d="M29,71 h42 c0,4 2,8 6,11 h-54 c4,-3 6,-7 6,-11 z"/>${PIECE_BASE}`,
+// ------------------------------------------------------------------ pieces
+// Open-licensed sets from the Lichess source tree (ui/static/pieces/CREDITS.md); fresca is the default.
+const PIECE_SETS = {
+  fresca: "fresca (sadsnake1, CC BY-NC-SA 4.0)",
+  maestro: "maestro (sadsnake1, CC BY-NC-SA 4.0)",
+  cardinal: "cardinal (sadsnake1, CC BY-NC-SA 4.0)",
+  staunty: "staunty (sadsnake1, CC BY-NC-SA 4.0)",
+  merida: "merida (Armando Hernandez Marroquin, GPLv2+)",
+  cburnett: "cburnett (Colin M.L. Burnett, GPLv2+)",
 };
-(function definePieces() {
-  const ink = { w: { fill: "url(#pc-gw)", line: "#3a3836", detail: "#3a3836", eye: "#3a3836" },
-                b: { fill: "url(#pc-gb)", line: "#121110", detail: "#a8a39d", eye: "#d8d3cc" } };
-  const sym = (c, p) => {
-    const k = ink[c];
-    const body = PIECES[p]
-      .replaceAll('class="dt"', `fill="none" stroke="${k.detail}" stroke-width="3" stroke-linecap="round"`)
-      .replaceAll('class="eye"', `fill="${k.eye}" stroke="none"`);
-    return `<symbol id="pc-${c}${p}" viewBox="0 0 100 100"><g fill="${k.fill}" stroke="${k.line}" stroke-width="3.2" stroke-linejoin="round" filter="url(#pc-sh)">${body}</g></symbol>`;
-  };
-  const defs = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-    <linearGradient id="pc-gw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d6d3cf"/></linearGradient>
-    <linearGradient id="pc-gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5c5955"/><stop offset="1" stop-color="#262421"/></linearGradient>
-    <filter id="pc-sh" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="1.6" stdDeviation="1" flood-color="#000" flood-opacity=".35"/></filter>
-    ${"prnbqk".split("").map((p) => sym("w", p) + sym("b", p)).join("")}</defs></svg>`;
-  document.body.insertAdjacentHTML("afterbegin", defs);
-})();
+function usePieceSet(name) {
+  if (!PIECE_SETS[name]) name = "fresca";
+  let css = document.getElementById("pieceset-css");
+  if (!css) {
+    css = document.createElement("style");
+    css.id = "pieceset-css";
+    document.head.appendChild(css);
+  }
+  css.textContent = ["w", "b"].flatMap((c) => [..."KQRBNP"].map((p) => `.p-${c}${p}{background-image:url(/static/pieces/${name}/${c}${p}.svg)}`)).join("\n");
+  localStorage.setItem("cw-pieces", name);
+  return name;
+}
 
-function parseFen(fen) {
-  const rows = (fen || "8/8/8/8/8/8/8/8").split(" ")[0].split("/");
-  const sq = [];
-  rows.forEach((row, r) => {
+// ------------------------------------------------------------------ sound (synthesised, no audio files)
+const Sound = {
+  ctx: null,
+  noise: null,
+  on: localStorage.getItem("cw-sound") !== "off",
+  unlock() {   // browsers start audio only after a click or a key press
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === "suspended") this.ctx.resume();
+  },
+  play(kind) {
+    const c = this.ctx;
+    if (!this.on || !c || c.state !== "running") return;
+    const t = c.currentTime + 0.01;
+    if (kind === "alert") { this.tone(t, 659, 0.13, 0.16); this.tone(t + 0.14, 988, 0.22, 0.16); return; }
+    this.knock(t, kind === "capture" ? 0.9 : 0.6, kind === "capture" ? 1100 : 1700);
+    if (kind === "capture") this.knock(t + 0.045, 0.45, 800);
+  },
+  tone(t, freq, dur, vol) {
+    const c = this.ctx, o = c.createOscillator(), g = c.createGain();
+    o.type = "sine";
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  },
+  knock(t, vol, freq) {   // a filtered noise burst and a low thump: a piece landing on a wooden board
+    const c = this.ctx;
+    if (!this.noise) {
+      const n = Math.floor(c.sampleRate * 0.08);
+      this.noise = c.createBuffer(1, n, c.sampleRate);
+      const d = this.noise.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 4);
+    }
+    const src = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain();
+    src.buffer = this.noise;
+    bp.type = "bandpass";
+    bp.frequency.value = freq;
+    bp.Q.value = 1.2;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+    src.connect(bp).connect(g).connect(c.destination);
+    src.start(t);
+    const o = c.createOscillator(), og = c.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(220, t);
+    o.frequency.exponentialRampToValueAtTime(90, t + 0.07);
+    og.gain.setValueAtTime(vol * 0.5, t);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    o.connect(og).connect(c.destination);
+    o.start(t);
+    o.stop(t + 0.1);
+  },
+};
+["pointerdown", "keydown"].forEach((ev) => document.addEventListener(ev, () => Sound.unlock(), true));
+
+// an alert while the tab is in the background shows in its title until you come back
+const BASE_TITLE = document.title;
+function notifyTitle(text) { if (document.hidden) document.title = `● ${text} · ${BASE_TITLE}`; }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) document.title = BASE_TITLE; });
+
+// ------------------------------------------------------------------ running clocks
+// Live clocks arrive as {w, b, turn, since, running}: both clocks when the last move arrived and the
+// server time of that moment. The side to move's clock counts down here, against the server's clock.
+let SERVER_OFFSET = 0;
+function syncServer(now) { if (now) SERVER_OFFSET = now - Date.now() / 1000; }
+const serverNow = () => Date.now() / 1000 + SERVER_OFFSET;
+function clockLeft(c, s) {
+  if (!c || c[s] == null) return null;
+  return c.running && c.turn === s && c.since ? c[s] - (serverNow() - c.since) : c[s];
+}
+function liveClockHtml(c, s, ended) {
+  const left = clockLeft(c, s);
+  const run = !!(c && c.running && c.turn === s && c.since && c[s] != null);
+  const on = !!(c && c.turn === s && !ended);
+  return `<span class="clock ${on ? "on" : ""} ${on && left != null && left < 20 ? "low" : ""}"${run ? ` data-run="1" data-base="${c[s]}" data-since="${c.since}"` : ""}>${clock(left)}</span>`;
+}
+setInterval(() => {
+  const now = serverNow();
+  for (const el of document.querySelectorAll('.clock[data-run="1"]')) {
+    const left = +el.dataset.base - (now - +el.dataset.since);
+    const txt = clock(left);
+    if (el.textContent !== txt) el.textContent = txt;
+    el.classList.toggle("low", left < 20);
+  }
+}, 100);
+
+// ------------------------------------------------------------------ positions
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const FILES = "abcdefgh";
+const sqName = (f, r) => FILES[f] + (r + 1);           // f, r from 0: a1 = (0, 0)
+const sqFR = (s) => [FILES.indexOf(s[0]), +s[1] - 1];
+const isDark = (s) => { const [f, r] = sqFR(s); return (f + r) % 2 === 0; };
+function fenPieces(fen) {   // Map square -> piece code ("wK", "bP", ...)
+  const out = new Map();
+  (fen || START_FEN).split(" ")[0].split("/").forEach((row, i) => {
     let f = 0;
     for (const ch of row) {
-      if (/\d/.test(ch)) f += +ch;
-      else { sq.push({ r, f, p: ch }); f++; }
+      if (ch >= "1" && ch <= "8") f += +ch;
+      else { out.set(sqName(f, 7 - i), (ch === ch.toUpperCase() ? "w" : "b") + ch.toUpperCase()); f++; }
     }
   });
-  return sq;
+  return out;
 }
-// The board scales with its container (width 100%): it never sets its own pixel size.
+const fenTurn = (fen) => ((fen || "").split(" ")[1] === "b" ? "b" : "w");
+function kingSquare(fen, color) {
+  for (const [sq, p] of fenPieces(fen)) if (p === color + "K") return sq;
+  return null;
+}
+// the side to move is in check when the move that led here was a check (SAN + or #)
+const checkSq = (fen, san) => (san && /[+#]$/.test(san) ? kingSquare(fen, fenTurn(fen)) : null);
+
+// captured pieces and the material balance, as shown next to the players' names
+const PVAL = { P: 1, N: 3, B: 3, R: 5, Q: 9 };
+function material(fen) {
+  const n = { w: { P: 0, N: 0, B: 0, R: 0, Q: 0 }, b: { P: 0, N: 0, B: 0, R: 0, Q: 0 } };
+  for (const p of fenPieces(fen).values()) if (p[1] !== "K") n[p[0]][p[1]]++;
+  const full = { P: 8, N: 2, B: 2, R: 2, Q: 1 };
+  const took = { w: [], b: [] };
+  let diff = 0;
+  for (const t of "PNBRQ") {
+    for (const c of ["w", "b"]) for (let i = n[c][t]; i < full[t]; i++) took[c === "w" ? "b" : "w"].push(c + t);
+    diff += (n.w[t] - n.b[t]) * PVAL[t];
+  }
+  return { took, diff };
+}
+function capsHtml(mat, s, icons = true) {
+  const lead = s === "w" ? mat.diff : -mat.diff;
+  let prev = "", html = "";
+  if (icons) {
+    for (const p of mat.took[s]) {
+      html += `<i class="cap p-${p} ${prev && prev !== p ? "gap" : ""}"></i>`;
+      prev = p;
+    }
+  }
+  return html || lead > 0 ? `<span class="caps">${html}${lead > 0 ? `<b>+${lead}</b>` : ""}</span>` : "";
+}
+
+// legal moves (with SAN and the resulting FEN) and Stockfish evals come from the server, cached here
+const POS_CACHE = new Map(), EVAL_CACHE = new Map();
+function cached(map, key, load, max = 400) {
+  if (!map.has(key)) {
+    map.set(key, load().catch((e) => { map.delete(key); throw e; }));
+    if (map.size > max) map.delete(map.keys().next().value);
+  }
+  return map.get(key);
+}
+const legalMoves = (fen) => cached(POS_CACHE, fen, () => api(`/api/position?fen=${encodeURIComponent(fen)}`).then((d) => d.moves));
+const engineEval = (fen) => cached(EVAL_CACHE, fen, () => api(`/api/eval?fen=${encodeURIComponent(fen)}`));
+
+function predScore(gid, hit) {   // your predictions in one game, kept for this browser tab
+  const k = "cw-pred-" + gid;
+  const s = JSON.parse(sessionStorage.getItem(k) || '{"hits":0,"tries":0}');
+  if (hit != null) {
+    s.tries += 1;
+    if (hit) s.hits += 1;
+    sessionStorage.setItem(k, JSON.stringify(s));
+  }
+  return s;
+}
+
+// ------------------------------------------------------------------ board
+// Green chess.com-style board. The squares are the board's background; highlights, coordinates,
+// pieces, arrows, move dots and the promotion chooser are layers on top. Pieces are elements that
+// slide to their new squares, so moves animate, and you can drag them or click them.
 function sqXY(name, flip) {
   const f = "abcdefgh".indexOf(name[0]), r = 8 - +name[1];
   return flip ? [(7 - f) * 100 + 50, (7 - r) * 100 + 50] : [f * 100 + 50, r * 100 + 50];
@@ -144,59 +280,322 @@ function arrowSvg(uci, color, flip, width = 15) {
   const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
   const head = 34, ex = x2 - ux * head, ey = y2 - uy * head, px = -uy, py = ux;
   const sx = x1 + ux * 22, sy = y1 + uy * 22;
-  return `<g opacity=".82" pointer-events="none"><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>
+  return `<g opacity=".82"><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>
     <polygon points="${x2 - ux * 6},${y2 - uy * 6} ${ex + px * 26},${ey + py * 26} ${ex - px * 26},${ey - py * 26}" fill="${color}"/></g>`;
 }
-function squareAt(svg, ev, flip) {
-  const r = svg.getBoundingClientRect();
-  let f = Math.floor(((ev.clientX - r.left) / r.width) * 8), rk = Math.floor(((ev.clientY - r.top) / r.height) * 8);
-  if (f < 0 || f > 7 || rk < 0 || rk > 7) return null;
-  if (flip) { f = 7 - f; rk = 7 - rk; }
-  return "abcdefgh"[f] + (8 - rk);
-}
-const ARROW = { engine: "#2f80ed", played: "#2e9b4f", wrong: "#d64545" };
+const ARROW = { engine: "#2f80ed", played: "#2e9b4f", wrong: "#d64545", user: "rgba(255,170,0,.9)" };
+const ANIM_MS = 200;
 
-function boardSvg(fen, { lastUci = null, flip = false, coords = true, arrows = [], selected = null, targets = [] } = {}) {
-  const s = 100;
-  const pos = (f, r) => (flip ? [(7 - f) * s, (7 - r) * s] : [f * s, r * s]);
-  const hl = new Set(lastUci && lastUci.length >= 4 ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : []);
-  let out = `<svg class="board" viewBox="0 0 800 800" role="img" aria-label="Chess position ${esc(fen)}">`;
-  for (let r = 0; r < 8; r++) {
-    for (let f = 0; f < 8; f++) {
-      const [x, y] = pos(f, r);
-      const dark = (r + f) % 2 === 1;
-      const name = "abcdefgh"[f] + (8 - r);
-      out += `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(${dark ? "--sq-dark" : "--sq-light"})"/>`;
-      if (hl.has(name) || name === selected) out += `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(${dark ? "--sq-hl-dark" : "--sq-hl-light"})"/>`;
+class Board {
+  // opts: orientation "w" | "b"; coords; interactive (pieces can be moved);
+  //       legal(fen) -> Promise<[{uci, san, fen}]>; onMove(move, how, fenBefore), how = "drag" | "click"
+  constructor(host, opts = {}) {
+    this.o = { coords: true, interactive: false, legal: legalMoves, onMove: null, ...opts };
+    this.orient = opts.orientation || "w";
+    this.fen = null;
+    this.pieces = new Map();   // square -> piece element
+    this.lastMove = null; this.check = null; this.arrows = []; this.shapes = [];
+    this.sel = null; this.hover = null; this.drag = null; this.rdown = null; this.promo = null;
+    this.moves = null; this.movesFen = null; this.movable = true;
+    const el = this.el = document.createElement("div");
+    el.className = "cb";
+    el.innerHTML = `<div class="cb-hl"></div><div class="cb-co"></div><div class="cb-pcs"></div>
+      <svg class="cb-svg" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-dots"></div><div class="cb-ui"></div><div class="cb-banner" hidden></div>`;
+    host.replaceChildren(el);
+    el._board = this;   // handy from the browser console
+    [this.hlEl, this.coEl, this.pcEl, this.svgEl, this.dotEl, this.uiEl, this.bannerEl] = el.children;
+    this.drawCoords();
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("pointerdown", (e) => this.down(e));
+    el.addEventListener("pointermove", (e) => this.dragMove(e));
+    el.addEventListener("pointerup", (e) => this.up(e));
+    el.addEventListener("pointercancel", () => this.dropDrag(null));
+    el.addEventListener("pointerenter", () => { if (this.canMove()) this.ensureMoves(); });
+  }
+
+  // ---------------------------------------------------------- geometry
+  xy(sq) { const [f, r] = sqFR(sq); return this.orient === "w" ? [f, 7 - r] : [7 - f, r]; }
+  tr(sq) { const [x, y] = this.xy(sq); return `translate(${x * 100}%,${y * 100}%)`; }
+  sqAt(cx, cy) {
+    const b = this.el.getBoundingClientRect();
+    const x = Math.floor(((cx - b.left) / b.width) * 8), y = Math.floor(((cy - b.top) / b.height) * 8);
+    if (x < 0 || x > 7 || y < 0 || y > 7) return null;
+    return this.orient === "w" ? sqName(x, 7 - y) : sqName(7 - x, y);
+  }
+
+  // ---------------------------------------------------------- state
+  set(fen, { lastMove = null, check = null, arrows, animate = true } = {}) {
+    fen = fen || START_FEN;
+    if (arrows !== undefined) this.arrows = arrows;
+    this.lastMove = lastMove;
+    this.check = check;
+    if (fen !== this.fen) {
+      if (this.drag) this.dropDrag(null);
+      if (this.promo) this.promo(null);
+      this.sel = null; this.moves = null; this.movesFen = null; this.shapes = [];
+      this.placeAll(fenPieces(fen), animate && this.fen !== null);
+      this.fen = fen;
+      this.el.dataset.turn = fenTurn(fen);
+    }
+    this.el.classList.toggle("movable", this.canMove());
+    this.drawHl(); this.drawSvg(); this.drawDots();
+  }
+  setArrows(arrows) { this.arrows = arrows || []; this.drawSvg(); }
+  setLight(on) { this.el.classList.toggle("light", !!on); }
+  setMovable(on) {
+    this.movable = !!on;
+    if (!on) this.select(null);
+    this.el.classList.toggle("movable", this.canMove());
+  }
+  setOrientation(o) {
+    if (o === this.orient) return;
+    this.orient = o;
+    for (const [sq, el] of this.pieces) this.place(el, sq, 0);
+    this.drawCoords(); this.drawHl(); this.drawSvg(); this.drawDots();
+  }
+  canMove() { return !!(this.o.interactive && this.movable && this.fen); }
+  // a piece is in your hand (dragged, promotion chooser open, move being checked): live updates wait
+  busy() { return !!((this.drag && this.drag.started) || this.promo || this.trying); }
+  banner(html, ms = 0) {   // a message pill over the top of the board
+    const b = this.bannerEl;
+    clearTimeout(this._bt);
+    if (!html) { b.hidden = true; b.innerHTML = ""; return; }
+    b.innerHTML = html;
+    b.hidden = false;
+    b.classList.remove("pop");
+    void b.offsetWidth;
+    b.classList.add("pop");
+    if (ms) this._bt = setTimeout(() => { b.hidden = true; }, ms);
+  }
+
+  // ---------------------------------------------------------- pieces: keep, slide, fade
+  placeAll(next, animate) {
+    const keep = new Map(), free = [];
+    for (const [sq, el] of this.pieces) {
+      if (next.get(sq) === el._p) keep.set(sq, el);
+      else free.push(el);
+    }
+    const placed = new Map(keep), slides = [];
+    for (const [sq, p] of next) {
+      if (keep.has(sq)) continue;
+      let best = -1, bd = 1e9;   // the nearest piece of the same kind that left its square slides here
+      free.forEach((el, i) => {
+        if (!el || el._p !== p) return;
+        const [f1, r1] = sqFR(el._sq), [f2, r2] = sqFR(sq), d = (f1 - f2) ** 2 + (r1 - r2) ** 2;
+        if (d < bd) { bd = d; best = i; }
+      });
+      if (best >= 0) {
+        slides.push([free[best], sq]);
+        placed.set(sq, free[best]);
+        free[best] = null;
+      } else placed.set(sq, this.newPiece(p, sq, animate));
+    }
+    for (const el of free) if (el) this.dropPiece(el, animate);
+    for (const [el, sq] of slides) this.place(el, sq, animate ? ANIM_MS : 0);
+    this.pieces = placed;
+  }
+  place(el, sq, ms = 0) {
+    el._sq = sq;
+    clearTimeout(el._t);
+    el.style.transition = ms ? `transform ${ms}ms cubic-bezier(.25,.7,.3,1)` : "none";
+    el.style.transform = this.tr(sq);
+    if (ms) {
+      el.classList.add("moving");
+      el._t = setTimeout(() => { el.classList.remove("moving"); el.style.transition = ""; }, ms + 40);
     }
   }
-  if (coords) {
-    // file letters on the bottom row, rank numbers on the left column, in the opposite square colour
+  newPiece(p, sq, fade) {
+    const el = document.createElement("div");
+    el.className = `pc p-${p}`;
+    el._p = p;
+    el._sq = sq;
+    el.style.transform = this.tr(sq);
+    this.pcEl.appendChild(el);
+    if (fade) {
+      el.style.opacity = "0";
+      void el.offsetWidth;
+      el.style.transition = `opacity ${ANIM_MS}ms`;
+      el.style.opacity = "";
+      setTimeout(() => { el.style.transition = ""; }, ANIM_MS + 40);
+    }
+    return el;
+  }
+  dropPiece(el, fade) {
+    if (!fade) { el.remove(); return; }
+    el.style.transition = `opacity ${ANIM_MS}ms`;
+    el.style.opacity = "0";
+    setTimeout(() => el.remove(), ANIM_MS);
+  }
+
+  // ---------------------------------------------------------- layers
+  drawCoords() {
+    if (!this.o.coords) { this.coEl.innerHTML = ""; return; }
+    const w = this.orient === "w";
+    let h = "";
     for (let i = 0; i < 8; i++) {
-      const fileDark = (i + 7) % 2 === 1, rankDark = i % 2 === 1;   // same pattern flipped or not
-      const file = "abcdefgh"[flip ? 7 - i : i], rank = flip ? i + 1 : 8 - i;
-      out += `<text class="co" x="${i * s + s - 7}" y="792" text-anchor="end" fill="var(${fileDark ? "--sq-light" : "--sq-dark"})">${file}</text>`;
-      out += `<text class="co" x="7" y="${i * s + 24}" fill="var(${rankDark ? "--sq-light" : "--sq-dark"})">${rank}</text>`;
+      const file = FILES[w ? i : 7 - i], rank = w ? 8 - i : i + 1;
+      h += `<span class="file ${isDark(file + (w ? 1 : 8)) ? "on-dark" : "on-light"}" style="left:${i * 12.5}%">${file}</span>`;
+      h += `<span class="rank ${isDark((w ? "a" : "h") + rank) ? "on-dark" : "on-light"}" style="top:${i * 12.5}%">${rank}</span>`;
     }
+    this.coEl.innerHTML = h;
   }
-  for (const { r, f, p } of parseFen(fen)) {
-    const [x, y] = pos(f, r);
-    const c = p === p.toUpperCase() ? "w" : "b";
-    out += `<use href="#pc-${c}${p.toLowerCase()}" x="${x + 4}" y="${y + 4}" width="${s - 8}" height="${s - 8}"/>`;
+  drawHl() {
+    const out = [];
+    const add = (sq, cls) => { if (sq) out.push(`<i class="${cls}" style="transform:${this.tr(sq)}"></i>`); };
+    if (this.lastMove && this.lastMove.length >= 4) { add(this.lastMove.slice(0, 2), "last"); add(this.lastMove.slice(2, 4), "last"); }
+    if (this.sel) add(this.sel, "sel");
+    if (this.check) add(this.check, "check");
+    for (const s of this.shapes) if (!s.to) add(s.from, "mark");
+    if (this.hover && this.drag) add(this.hover, "hover");
+    this.hlEl.innerHTML = out.join("");
   }
-  const occupied = new Set(parseFen(fen).map(({ r, f }) => "abcdefgh"[f] + (8 - r)));
-  for (const t of targets) {
-    const [cx, cy] = sqXY(t, flip);
-    out += occupied.has(t) ? `<circle cx="${cx}" cy="${cy}" r="44" fill="none" stroke="rgba(0,0,0,.22)" stroke-width="9" pointer-events="none"/>`
-      : `<circle cx="${cx}" cy="${cy}" r="15" fill="rgba(0,0,0,.22)" pointer-events="none"/>`;
+  drawSvg() {
+    const flip = this.orient === "b";
+    this.svgEl.innerHTML = this.arrows.map((a) => arrowSvg(a.uci, a.color, flip)).join("") +
+      this.shapes.filter((s) => s.to).map((s) => arrowSvg(s.from + s.to, ARROW.user, flip)).join("");
   }
-  for (const a of arrows) out += arrowSvg(a.uci, a.color, flip);
-  return out + "</svg>";
+  drawDots() {
+    const seen = new Set();
+    let h = "";
+    if (this.sel && this.moves && this.movesFen === this.fen) {
+      for (const m of this.moves) {
+        if (!m.uci.startsWith(this.sel)) continue;
+        const to = m.uci.slice(2, 4);
+        if (seen.has(to)) continue;
+        seen.add(to);
+        h += `<i class="${this.pieces.has(to) ? "ring" : "dot"}" style="transform:${this.tr(to)}"></i>`;
+      }
+    }
+    this.dotEl.innerHTML = h;
+  }
+  select(sq) {
+    if (this.sel === sq) return;
+    this.sel = sq;
+    this.drawHl();
+    this.drawDots();
+  }
+
+  // ---------------------------------------------------------- moving pieces: drag or click
+  async ensureMoves() {
+    const fen = this.fen;
+    if (!fen || !this.o.legal) return null;
+    if (this.movesFen === fen) return this.moves;
+    try {
+      const mv = await this.o.legal(fen);
+      if (this.fen !== fen) return null;
+      this.moves = mv;
+      this.movesFen = fen;
+      if (this.sel) this.drawDots();
+      return mv;
+    } catch (_) { return null; }
+  }
+  down(e) {
+    if (this.promo || e.target.closest(".cb-banner")) return;
+    const sq = this.sqAt(e.clientX, e.clientY);
+    if (!sq) return;
+    if (e.button === 2) { this.rdown = sq; return; }   // right button: arrows and square marks
+    if (e.button !== 0) return;
+    if (this.shapes.length) { this.shapes = []; this.drawHl(); this.drawSvg(); }
+    if (!this.canMove()) return;
+    const el = this.pieces.get(sq);
+    const own = !!el && el._p[0] === fenTurn(this.fen);
+    if (this.sel && sq !== this.sel && !own) { e.preventDefault(); this.tryMove(this.sel, sq, "click"); return; }
+    if (!own) { this.select(null); return; }
+    e.preventDefault();
+    this.ensureMoves();
+    const wasSel = this.sel === sq;
+    this.select(sq);
+    this.drag = { sq, el, x: e.clientX, y: e.clientY, started: false, wasSel };
+    try { this.el.setPointerCapture(e.pointerId); } catch (_) { /* capture is optional */ }
+  }
+  dragMove(e) {
+    const d = this.drag;
+    if (!d) return;
+    if (!d.started) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) return;
+      d.started = true;
+      this.el.classList.add("dragging");
+      d.el.classList.add("drag");
+      d.el.style.transition = "none";
+    }
+    const b = this.el.getBoundingClientRect(), size = b.width / 8;
+    const x = (e.clientX - b.left) / size - 0.5, y = (e.clientY - b.top) / size - 0.5;
+    d.el.style.transform = `translate(${x * 100}%,${y * 100}%)`;
+    const over = this.sqAt(e.clientX, e.clientY);
+    if (over !== this.hover) { this.hover = over; this.drawHl(); }
+  }
+  up(e) {
+    if (e.button === 2) {
+      if (this.rdown) this.toggleShape(this.rdown, this.sqAt(e.clientX, e.clientY));
+      this.rdown = null;
+      return;
+    }
+    if (this.drag) this.dropDrag(this.drag.started ? this.sqAt(e.clientX, e.clientY) : undefined);
+  }
+  dropDrag(to) {   // to: a square, undefined = it was a click, null = cancelled or off the board
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    this.el.classList.remove("dragging");
+    d.el.classList.remove("drag");
+    if (this.hover) { this.hover = null; this.drawHl(); }
+    if (to === undefined) { if (d.wasSel) this.select(null); return; }   // a second click unselects
+    if (!to || to === d.sq) { this.place(d.el, d.sq, 120); return; }
+    this.tryMove(d.sq, to, "drag", d.el);
+  }
+  async tryMove(from, to, how, dragEl = null) {
+    const fen = this.fen;
+    this.trying = true;
+    try { await this.tryMove2(fen, from, to, how, dragEl); } finally { this.trying = false; }
+  }
+  async tryMove2(fen, from, to, how, dragEl) {
+    const moves = await this.ensureMoves();
+    const back = () => { if (dragEl && this.fen === fen) this.place(dragEl, from, 120); };
+    if (this.fen !== fen || !moves) return back();
+    let cands = moves.filter((m) => m.uci.startsWith(from + to));
+    const p = this.pieces.get(from), t = this.pieces.get(to);
+    if (!cands.length && p && t && p._p[1] === "K" && t._p === p._p[0] + "R") {   // king dropped on its own rook: castle
+      cands = moves.filter((m) => m.uci === from + (to[0] > from[0] ? "g" : "c") + from[1]);
+    }
+    if (!cands.length) { back(); this.select(null); return; }
+    let mv = cands[0];
+    if (cands.length > 1) {   // a promotion: choose the piece
+      back();
+      const pick = await this.choosePromotion(to, fenTurn(fen));
+      if (!pick || this.fen !== fen) { this.select(null); return; }
+      mv = cands.find((m) => m.uci.endsWith(pick)) || cands[0];
+    }
+    this.select(null);
+    this.set(mv.fen, { lastMove: mv.uci, check: checkSq(mv.fen, mv.san), animate: how !== "drag", arrows: [] });
+    Sound.play(mv.san.includes("x") ? "capture" : "move");
+    if (this.o.onMove) this.o.onMove(mv, how, fen);
+  }
+  choosePromotion(to, color) {
+    return new Promise((resolve) => {
+      const [x, y] = this.xy(to), dir = y === 0 ? 1 : -1;
+      const names = { q: "queen", n: "knight", r: "rook", b: "bishop" };
+      this.uiEl.innerHTML = `<div class="promo-bg"></div>` + ["q", "n", "r", "b"].map((p, i) =>
+        `<div class="promo p-${color}${p.toUpperCase()}" data-p="${p}" title="${names[p]}" style="transform:translate(${x * 100}%,${(y + dir * i) * 100}%)"></div>`).join("");
+      this.promo = (pick) => { this.uiEl.innerHTML = ""; this.promo = null; resolve(pick); };
+      this.uiEl.querySelectorAll("[data-p]").forEach((n) => n.addEventListener("pointerdown", (e) => { e.stopPropagation(); this.promo(n.dataset.p); }));
+      this.uiEl.querySelector(".promo-bg").addEventListener("pointerdown", (e) => { e.stopPropagation(); this.promo(null); });
+    });
+  }
+  toggleShape(from, to) {   // right-drag draws an arrow, right-click marks a square; a left click clears them
+    to = to && to !== from ? to : null;
+    const i = this.shapes.findIndex((s) => s.from === from && s.to === to);
+    if (i >= 0) this.shapes.splice(i, 1);
+    else this.shapes.push({ from, to });
+    this.drawHl();
+    this.drawSvg();
+  }
 }
+
 function evalBar(cp, flip = false) {
   const w = cp == null ? 50 : winPct(cp);
   return `<div class="evalbar ${flip ? "flip" : ""}" title="White's win chance ${w.toFixed(0)}%"><i style="height:${w}%"></i></div>`;
 }
+function setIn(root, sel, html) { const n = $(sel, root); if (n && n.innerHTML !== html) n.innerHTML = html; }
 
 // ------------------------------------------------------------------ router
 function setNav(name) { $$(".top nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === name)); }
@@ -477,14 +876,17 @@ function moveTip(m) {
 
 async function gameView(view, gid, sideParam, puzzleParam) {
   let g = await api(`/api/game/${gid}`);
+  syncServer(g.now);
   THRESHOLD = (g.live && g.live.alert_threshold) || THRESHOLD;
   const state = {
     ply: g.moves.length ? g.moves[g.moves.length - 1].ply : 0,
     side: sideParam || (g.flagged_sides && g.flagged_sides[0]) || "w",
     flip: false, follow: true, arrow: localStorage.getItem("cw-arrow") !== "off", puzzle: null,
+    line: null,   // your own moves on top of the game: a prediction (live) or an analysis line
   };
   state.flip = state.side === "b";
   const isLive = g.source === "live";
+  const liveNow = () => isLive && !g.meta.ended;
   let chartHandles = [];
 
   view.innerHTML = `
@@ -499,6 +901,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
             <div class="players" id="p-bot"></div>
           </div>
           <div class="side-col">
+            <div class="line-box" id="p-line" hidden></div>
             <div class="notation" id="p-moves" tabindex="-1"></div>
             <div class="move-detail small" id="p-detail"></div>
             <div class="puzzle" id="p-puzzle"></div>
@@ -513,18 +916,25 @@ async function gameView(view, gid, sideParam, puzzleParam) {
           <button id="p-puzzle-btn" class="primary">🧩 Find the move</button>
           <button id="p-engine" hidden>⚙ Run Stockfish on this game</button>
           <label id="p-arrow-l" class="small"><input type="checkbox" id="p-arrow"> engine arrow</label>
+          <span class="muted small">${isLive && !g.meta.ended ? "Move a piece to predict the next move: the board turns light and you are told when the player moves."
+            : "Move a piece to try your own line (Stockfish evaluates it)."} Right-click to draw arrows.</span>
         </div>
         <div class="legend" style="margin-top:8px"><span><i class="dia"></i>best move in a hard spot</span><span><u class="eng-u">underlined</u> = engine's top move</span><span>?? blunder</span>${isLive ? "<span>grey italic = eval pending</span>" : ""}</div>
       </div>
       <div class="card" id="g-why"></div>
     </div>
     <div class="card" style="margin-top:16px" id="g-charts"></div>`;
+  const board = new Board($("#p-board"), { interactive: true, orientation: state.flip ? "b" : "w", onMove: userMove });
   $$(".play button[data-n]", view).forEach((b) => b.addEventListener("click", (e) => { e.currentTarget.blur(); nav(b.dataset.n); }));
   $("#p-arrow").checked = state.arrow;
-  $("#p-arrow").addEventListener("change", (e) => { state.arrow = e.target.checked; localStorage.setItem("cw-arrow", state.arrow ? "on" : "off"); position(); });
+  $("#p-arrow").addEventListener("change", (e) => {
+    state.arrow = e.target.checked;
+    localStorage.setItem("cw-arrow", state.arrow ? "on" : "off");
+    position(false);
+    if (state.line) evalLine();
+  });
   $("#p-engine").addEventListener("click", () => runEngine());
   $("#p-puzzle-btn").addEventListener("click", (e) => { e.currentTarget.blur(); startPuzzle(); });
-  $("#p-board").addEventListener("click", (ev) => boardClick(ev));
 
   const lastPly = () => (g.moves.length ? g.moves[g.moves.length - 1].ply : 0);
   function head() {
@@ -567,27 +977,148 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     else if (e.bottom > c.bottom) box.scrollTop += e.bottom - c.bottom + 6;
   }
 
-  function position() {
+  const lineFen = (L) => (L.i >= 0 ? L.moves[L.i].fen : L.baseFen);
+  function position(animate = true) {
     if (state.puzzle) return renderPuzzle();
+    const L = state.line;
     const m = g.moves.find((x) => x.ply === state.ply);
-    const fen = m ? m.fen : g.start_fen;
-    const lastEval = [...g.moves].reverse().find((x) => x.ply <= state.ply && cpOf(x) != null);
-    const clocks = { w: null, b: null };
-    for (const x of g.moves) if (x.ply <= state.ply && x.clock_s != null) clocks[x.side] = x.clock_s;
-    const toMove = m ? (m.side === "w" ? "b" : "w") : "w";
-    const est = engineStats(g.moves, state.ply);
-    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span> ${liveRisk(s)} ${streakBadge(est[s])}</span><span class="clock ${s === toMove ? "on" : ""}">${clock(clocks[s])}</span>`;
+    let fen, last, san, cp = null, arrows = [];
+    if (L) {
+      const cur = L.i >= 0 ? L.moves[L.i] : null;
+      fen = lineFen(L);
+      last = cur ? cur.uci : L.baseLast;
+      san = cur ? cur.san : L.baseSan;
+      const ev = L.evals[fen];
+      cp = ev ? cpOf(ev) : null;
+      if (state.arrow && ev && ev.best) arrows = [{ uci: ev.best, color: ARROW.engine }];
+    } else {
+      fen = m ? m.fen : g.start_fen || START_FEN;
+      last = m && m.uci;
+      san = m && m.san;
+      cp = cpOf([...g.moves].reverse().find((x) => x.ply <= state.ply && cpOf(x) != null));
+      const suggestion = state.arrow ? (m ? m.best_after : g.moves[0] && g.moves[0].engine_best) : null;
+      if (suggestion) arrows = [{ uci: suggestion, color: ARROW.engine }];
+    }
+    board.setOrientation(state.flip ? "b" : "w");
+    board.setLight(!!L);
+    board.setMovable(true);
+    board.set(fen, { lastMove: last, check: checkSq(fen, san), arrows, animate });
+    players(fen);
+    $("#p-eval").innerHTML = evalBar(cp, state.flip);
+    $("#p-detail").innerHTML = L ? lineDetail(L) : m ? moveTip(m) : `<span class="muted">Starting position. Use ◀ ▶ or the arrow keys, or move a piece to try your own line.</span>`;
+    const box = $("#p-moves");
+    $$(".mv.cur, .mv.base", box).forEach((x) => x.classList.remove("cur", "base"));
+    const shown = L ? L.basePly : state.ply;
+    const cur = $(`.mv[data-ply="${shown}"]`, box);
+    if (cur) { cur.classList.add(L ? "base" : "cur"); keepVisible(box, cur); } else if (!shown) box.scrollTop = 0;
+    chartHandles.forEach((h) => h.setCur(shown));
+    lineBox();
+  }
+
+  function players(fen) {
+    const L = state.line;
+    const shown = L ? L.basePly : state.ply;
+    const est = engineStats(g.moves, shown);
+    const mat = material(fen);
+    // the real clocks (running) while you follow the live game or predict; otherwise the clocks at that move
+    const real = isLive && g.live && (L ? L.live : state.ply === lastPly());
+    const past = { w: null, b: null };
+    for (const x of g.moves) if (x.ply <= shown && x.clock_s != null) past[x.side] = x.clock_s;
+    const toMove = fenTurn(fen);
+    const clockHtml = (s) => (real ? liveClockHtml(g.live.clock, s, g.meta.ended)
+      : `<span class="clock ${!L && s === toMove ? "on" : ""}">${clock(past[s])}</span>`);
+    const pl = (s) => `<span class="pl"><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span> ${liveRisk(s)} ${streakBadge(est[s])}${capsHtml(mat, s)}</span>${clockHtml(s)}`;
     $(state.flip ? "#p-bot" : "#p-top").innerHTML = pl("b");
     $(state.flip ? "#p-top" : "#p-bot").innerHTML = pl("w");
-    $("#p-eval").innerHTML = evalBar(cpOf(lastEval), state.flip);
-    const suggestion = state.arrow ? (m ? m.best_after : g.moves[0] && g.moves[0].engine_best) : null;
-    $("#p-board").innerHTML = boardSvg(fen, { lastUci: m && m.uci, flip: state.flip, arrows: suggestion ? [{ uci: suggestion, color: ARROW.engine }] : [] });
-    $("#p-detail").innerHTML = m ? moveTip(m) : `<span class="muted">Starting position. Use ◀ ▶ or the arrow keys.</span>`;
-    const box = $("#p-moves");
-    $$(".mv.cur", box).forEach((x) => x.classList.remove("cur"));
-    const cur = $(`.mv[data-ply="${state.ply}"]`, box);
-    if (cur) { cur.classList.add("cur"); keepVisible(box, cur); } else if (!state.ply) box.scrollTop = 0;
-    chartHandles.forEach((h) => h.setCur(state.ply));
+  }
+
+  // ---------------------------------------------------------- your own line: prediction / analysis
+  function userMove(mv, how, fenBefore) {
+    if (state.puzzle) return submitPuzzle(mv.uci);
+    if (!state.line) {
+      const m = g.moves.find((x) => x.ply === state.ply);
+      const atLive = liveNow() && state.ply === lastPly();
+      state.line = { baseFen: fenBefore, basePly: state.ply, baseLast: m && m.uci, baseSan: m && m.san,
+        live: liveNow(), atLive, predicting: atLive, moves: [], i: -1, evals: {}, news: [], evalBusy: false };
+    }
+    const L = state.line;
+    L.moves = L.moves.slice(0, L.i + 1);
+    L.moves.push(mv);
+    L.i = L.moves.length - 1;
+    position(false);   // the board already shows the move
+    evalLine();
+  }
+  function evalLine() {
+    const L = state.line;
+    if (!L) return;
+    const fen = lineFen(L);
+    if (L.evals[fen]) return;
+    L.evalBusy = true;
+    clearTimeout(L.evalT);
+    L.evalT = setTimeout(async () => {
+      try { L.evals[fen] = await engineEval(fen); } catch (_) { /* no eval: the line still works */ }
+      L.evalBusy = false;
+      if (state.line !== L) return;
+      if (lineFen(L) === fen) position(false);
+      else evalLine();
+    }, 120);
+  }
+  function exitLine() {
+    if (!state.line) return;
+    state.line = null;
+    board.banner(null);
+    position(true);   // pieces slide back to the game (the live position if you were following it)
+  }
+  function lineDetail(L) {
+    const base = L.basePly ? `${Math.ceil(L.basePly / 2)}${L.basePly % 2 ? "." : "…"} ${esc(L.baseSan || "")}` : "the start";
+    return `<b>${L.predicting ? "Your prediction" : "Your line"}</b> from ${base}.<br>
+      <span class="muted">◀ ▶ step through it · Esc or the button above to leave · right-click to draw arrows.</span>`;
+  }
+  function lineBox() {
+    const box = $("#p-line");
+    const L = state.line;
+    if (!L) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    const moves = L.moves.map((mv, k) => {
+      const ply = L.basePly + 1 + k;
+      const no = ply % 2 === 1 ? `${Math.ceil(ply / 2)}.` : k === 0 ? `${Math.ceil(ply / 2)}…` : "";
+      return `${no ? `<span class="n">${no}</span>` : ""}<span class="lm ${k === L.i ? "cur" : ""}" data-k="${k}">${esc(mv.san)}</span>`;
+    }).join("");
+    const ev = L.evals[lineFen(L)];
+    const sc = L.live ? predScore(gid) : null;
+    box.innerHTML = `
+      <div class="lb-head"><b>${L.predicting ? "🔮 Prediction" : "🔍 Analysis"}</b>
+        <button class="small" data-lb="exit">${L.live ? "Back to live" : "Back to the game"} <span class="muted">Esc</span></button></div>
+      <div class="lb-moves">${moves}</div>
+      <div class="small">${ev ? `Stockfish <b>${evalText(ev) || "–"}</b>${ev.pv_san && ev.pv_san.length ? ` <span class="muted">${esc(ev.pv_san.slice(0, 4).join(" "))}</span>` : ""}`
+        : L.evalBusy ? '<span class="muted">Stockfish is thinking…</span>' : ""}</div>
+      ${L.news.length ? `<div class="lb-alert">${L.news.slice(-3).map((x) => `<div>${x}</div>`).join("")}</div>` : ""}
+      ${sc && sc.tries ? `<div class="small muted">Your predictions in this game: <b>${sc.hits} of ${sc.tries}</b> right</div>` : ""}
+      ${L.live ? '<div class="small muted">Only you see these moves: the game goes on.</div>' : ""}`;
+    $$("[data-lb]", box).forEach((b) => b.addEventListener("click", () => exitLine()));
+    $$("[data-k]", box).forEach((s) => s.addEventListener("click", () => { L.i = +s.dataset.k; position(); evalLine(); }));
+  }
+  // the players moved while you were on your own line: say what they played and whether you called it
+  function realMoves(fresh) {
+    const L = state.line;
+    if (!L || !fresh.length) return;
+    let shown = null;
+    fresh.forEach((mv, k) => {
+      let verdict = "";
+      if (k === 0 && L.atLive && L.basePly === mv.ply - 1 && L.moves.length) {   // your first move was the prediction
+        const hit = L.moves[0].uci === mv.uci;
+        predScore(gid, hit);
+        verdict = hit ? `<span class="ok">✓ you predicted it</span>` : `<span class="bad">✗ you had ${esc(L.moves[0].san)}</span>`;
+      }
+      const txt = `${Math.ceil(mv.ply / 2)}${mv.side === "w" ? "." : "…"} ${esc(mv.san)}`;
+      L.news.push(`<b>${esc(g.sides[mv.side].player)}</b> played <b>${txt}</b>${verdict ? " " + verdict : ""}`);
+      if (verdict) shown = L.news[L.news.length - 1];
+    });
+    L.atLive = false;
+    board.banner(`<span>${shown || L.news[L.news.length - 1]}</span><button data-bn="live">Back to live</button>`, 7000);
+    $("[data-bn]", board.bannerEl).addEventListener("click", () => exitLine());
+    Sound.play("alert");
+    notifyTitle(`${fresh[fresh.length - 1].san} played`);
   }
 
   function why() {
@@ -608,7 +1139,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       <div class="why-head">
         <h2 style="margin:0">Why ${esc(sd.player)} ${flagged ? "was flagged" : "is on screen"}</h2>
         ${sc && sc.risk != null ? `${riskBadge(sc.risk, "live risk ")}<span class="muted small">at move ${Math.ceil(sc.ply / 2)} · ${esc(sc.model_version || "")}</span>` : ""}
-        ${q ? `${riskBadge(q.risk_score, "player risk ")}<span class="muted small">${esc(q.speed)} ${esc(q.month)} · rank ${q.rank} · ${q.n_games} games</span>` : ""}
+        ${q ? `${riskBadge(q.risk_score, "player risk ")}<span class="muted small">${esc(q.speed)} ${esc(q.month)}${q.rank ? ` · rank ${q.rank}` : ""} · ${q.n_games} games</span>` : ""}
         ${q ? labelBadge(q.label, q.disabled) : ""}
         <a class="small" href="#/player/${encodeURIComponent(sd.player)}">player page ›</a>
       </div>
@@ -627,8 +1158,9 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       <p class="muted small">One game is weak evidence on its own; the player's month (player page) weighs more. The opponent, ${esc(g.sides[other].player)}, is on the other tab.</p>
       ${decisionPanel(sd.player, dec.decision, dec.note, gid)}`;
     $$("button[data-side]", $("#g-why")).forEach((b) => b.addEventListener("click", () => {
-      state.side = b.dataset.side; state.flip = state.side === "b";
-      why(); charts(); position();
+      state.side = b.dataset.side;
+      state.flip = state.side === "b";
+      why(); charts(); position(false);
     }));
   }
 
@@ -651,7 +1183,8 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       <details class="tbl" ${tableOpen ? "open" : ""}><summary>Move table (all numbers)</summary><div class="scroll"><table class="t small">
         <thead><tr><th class="num">Move</th><th>Side</th><th>SAN</th><th class="num">Eval</th><th class="num">Accuracy</th><th class="num">Loss (cp)</th><th class="num">Think (s)</th><th class="num">Clock</th><th>Tags</th></tr></thead>
         <tbody>${ms.map((m) => `<tr class="click" data-ply="${m.ply}"><td class="num">${Math.ceil(m.ply / 2)}</td><td><span class="side-dot ${m.side}"></span></td><td>${esc(m.san)}</td><td class="num">${evalText(m)}</td><td class="num">${fmt(m.accuracy)}</td><td class="num">${fmt(m.cp_loss, 0)}</td><td class="num">${fmt(m.think_s)}</td><td class="num">${clock(m.clock_s)}</td><td>${(m.tags || []).map((t) => TAG_TXT[t] || t).join(", ")}${m.suspicious ? ' <span class="flagtxt">◆</span>' : ""}</td></tr>`).join("")}</tbody></table></div></details>`;
-    const common = { moves: ms, cur: state.ply, side: state.side, onPick: goto, tip: moveTip };
+    const shown = state.line ? state.line.basePly : state.ply;
+    const common = { moves: ms, cur: shown, side: state.side, onPick: goto, tip: moveTip };
     chartHandles = [
       plyChart($("#c-win"), { ...common, kind: "line", height: 170, yMax: 100, yMin: 0, yTicks: [0, 25, 50, 75, 100], yFmt: (t) => t + "%", mid: 50,
         value: (m) => { const cp = cpOf(m); return cp == null ? null : winPct(cp); } }),
@@ -662,14 +1195,21 @@ async function gameView(view, gid, sideParam, puzzleParam) {
   }
 
   function goto(p) {
+    if (state.line) { state.line = null; board.banner(null); }
     state.ply = p;
     state.follow = p === lastPly();
     position();
   }
   function nav(n) {
+    if (n === "flip") { state.flip = !state.flip; position(false); return; }
+    const L = state.line;
+    if (L) {   // inside your line: step through it; going back past its first move returns to the game
+      if (n === "prev") { if (L.i > 0) { L.i -= 1; position(); evalLine(); } else exitLine(); return; }
+      if (n === "next") { if (L.i < L.moves.length - 1) { L.i += 1; position(); evalLine(); } return; }
+      exitLine();
+    }
     const plies = g.moves.map((m) => m.ply);
     const i = plies.indexOf(state.ply);
-    if (n === "flip") { state.flip = !state.flip; position(); return; }
     if (n === "first") goto(0);
     else if (n === "last") goto(lastPly());
     else if (n === "prev") goto(i > 0 ? plies[i - 1] : 0);
@@ -678,9 +1218,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
   // ---------------------------------------------------------- engine pass for stored games
   function toolsState() {
     const has = g.moves.some((m) => m.engine_best != null);
-    const btn = $("#p-engine");
-    btn.hidden = has || isLive || !g.moves.length;
-    $("#p-arrow-l").hidden = !has;
+    $("#p-engine").hidden = has || isLive || !g.moves.length;
   }
   async function runEngine() {
     const btn = $("#p-engine");
@@ -689,7 +1227,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     try {
       await post(`/api/game/${gid}/engine`, {});
       g = await api(`/api/game/${gid}`);
-      notation(); why(); charts(); position(); toolsState();
+      notation(); why(); charts(); position(false); toolsState();
       toast("Engine moves added: arrows, ⚡ streaks and engine marks are on");
     } catch (e) { toast("Engine pass failed: " + e.message); }
     btn.disabled = false;
@@ -701,7 +1239,8 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     try {
       const d = await api(`/api/game/${gid}/puzzles?side=${state.side}`);
       if (!d.puzzles.length) { toast(`No hard positions to quiz for ${d.player} in this game`); return; }
-      state.puzzle = { items: d.puzzles, i: 0, results: [], sel: null, grade: null, busy: false, player: d.player };
+      if (state.line) { state.line = null; board.banner(null); lineBox(); }
+      state.puzzle = { items: d.puzzles, i: 0, results: [], grade: null, busy: false, player: d.player, shown: -1 };
       $(".side-col").classList.add("puzzling");
       renderPuzzle();
     } catch (e) { toast("Could not start: " + e.message); }
@@ -709,7 +1248,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
   function exitPuzzle() {
     state.puzzle = null;
     $(".side-col").classList.remove("puzzling");
-    position();
+    position(false);
   }
   function puzzlePlayers(it, flip) {
     const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(g.sides[s].player)}</b> <span class="muted">${g.sides[s].elo ?? ""}</span></span>${s === it.to_move ? '<span class="clock on">to move</span>' : "<span></span>"}`;
@@ -724,21 +1263,26 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     const played = g.moves.find((m) => m.ply === it.ply);
     const prev = g.moves.filter((m) => m.ply < it.ply).pop();
     const flip = it.to_move === "b";
-    const targets = P.sel && !P.grade ? it.legal.filter((u) => u.startsWith(P.sel)).map((u) => u.slice(2, 4)) : [];
-    const arrows = P.grade ? [...(P.grade.found || !P.lastUci ? [] : [{ uci: P.lastUci, color: ARROW.wrong }]), { uci: played.uci, color: ARROW.played }] : [];
+    const fresh = P.shown !== P.i;   // a new position: no sliding from the previous one
+    P.shown = P.i;
     puzzlePlayers(it, flip);
     $("#p-eval").innerHTML = evalBar(null, flip);
-    $("#p-board").innerHTML = boardSvg(it.fen, { flip, lastUci: prev && prev.uci, selected: P.sel, targets, arrows });
-    $("#p-board").classList.toggle("clickable", !P.grade);
+    board.setOrientation(flip ? "b" : "w");
+    board.setLight(false);
+    const G = P.grade;
+    if (P.busy) { /* your move stays on the board while Stockfish checks it */ }
+    else if (!G) board.set(it.fen, { lastMove: prev && prev.uci, check: checkSq(it.fen, prev && prev.san), arrows: [], animate: !fresh });
+    else if (G.found || G.gaveUp) board.set(played.fen, { lastMove: played.uci, check: checkSq(played.fen, played.san), arrows: [{ uci: played.uci, color: ARROW.played }] });
+    else board.set(it.fen, { lastMove: prev && prev.uci, arrows: [{ uci: P.lastUci, color: ARROW.wrong }, { uci: played.uci, color: ARROW.played }] });
+    board.setMovable(!G && !P.busy);
     const who = it.to_move === "w" ? "White" : "Black";
     let body;
     if (P.busy) body = `<p class="muted">Checking with Stockfish…</p>`;
-    else if (!P.grade) {
+    else if (!G) {
       body = `<p><b>${who} to move.</b> Find the move <b>${esc(P.player)}</b> played here (move ${Math.ceil(it.ply / 2)}).</p>
-        <p class="muted small">Click a piece, then its square. The last move is highlighted.</p>
+        <p class="muted small">Drag or click a piece to its square. The last move is highlighted.</p>
         <button data-pz="reveal" class="small">Show me</button>`;
     } else {
-      const G = P.grade;
       const res = G.gaveUp ? `<p><b>${esc(P.player)}</b> played <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span>.</p>`
         : G.found ? `<p class="ok">✓ Correct: <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span></p>`
           : `<p class="bad">✗ You played <b>${esc(G.user.san)}</b> <span class="muted">(${G.user.text})</span></p><p><b>${esc(P.player)}</b> played <b>${esc(G.played.san)}</b> <span class="muted">(${G.played.text})</span>.</p>`;
@@ -760,6 +1304,7 @@ async function gameView(view, gid, sideParam, puzzleParam) {
     const found = P.results.filter((r) => r.found).length;
     const eng = P.results.filter((r) => r.engine).length;
     const only = P.results.filter((r) => r.only).length;
+    board.setMovable(false);
     $("#p-puzzle").innerHTML = `<div class="pz-head"><b>🧩 Result</b></div>
       <p class="big">${found} / ${P.items.length}</p>
       <p>You found <b>${found}</b> of the ${P.items.length} moves. <b>${esc(P.player)}</b> found all of them${eng ? `; <b>${eng}</b> were Stockfish's top choice` : ""}${only ? ` and <b>${only}</b> were the only good move` : ""}.</p>
@@ -770,14 +1315,15 @@ async function gameView(view, gid, sideParam, puzzleParam) {
   async function puzzleAction(a) {
     const P = state.puzzle;
     if (a === "exit") return exitPuzzle();
-    if (a === "again") { Object.assign(P, { i: 0, results: [], sel: null, grade: null }); return renderPuzzle(); }
-    if (a === "next") { P.i += 1; P.sel = null; P.grade = null; P.lastUci = null; return renderPuzzle(); }
+    if (a === "again") { Object.assign(P, { i: 0, results: [], grade: null, shown: -1 }); return renderPuzzle(); }
+    if (a === "next") { P.i += 1; P.grade = null; P.lastUci = null; return renderPuzzle(); }
     if (a === "reveal") return submitPuzzle(null);
   }
   async function submitPuzzle(uci) {
     const P = state.puzzle, it = P.items[P.i];
     const played = g.moves.find((m) => m.ply === it.ply);
-    P.busy = true; P.lastUci = uci; P.sel = null;
+    P.busy = true;
+    P.lastUci = uci;
     renderPuzzle();
     try {
       const G = await post("/api/puzzle/grade", { fen: it.fen, uci: uci || played.uci, played: played.uci });
@@ -786,53 +1332,73 @@ async function gameView(view, gid, sideParam, puzzleParam) {
       P.results.push({ found: G.found, engine: G.played_is_best, only: G.only_move && G.played_is_best });
     } catch (e) { toast("Stockfish check failed: " + e.message); }
     P.busy = false;
-    renderPuzzle();
+    if (state.puzzle === P) renderPuzzle();
   }
-  function boardClick(ev) {
-    const P = state.puzzle;
-    if (!P || P.grade || P.busy || P.i >= P.items.length) return;
-    const it = P.items[P.i];
-    const sq = squareAt($("#p-board svg"), ev, it.to_move === "b");
-    if (!sq) return;
-    if (P.sel) {
-      const cands = it.legal.filter((u) => u.startsWith(P.sel + sq));
-      if (cands.length) return submitPuzzle(cands.find((u) => u.length === 4 || u.endsWith("q")) || cands[0]);
+
+  // ---------------------------------------------------------- live: moves as they happen
+  let es = null, lastSig = null, refreshing = false, again = false, soundPly = lastPly();
+  function moveSound(ply, capture) {
+    if (ply > soundPly) { soundPly = ply; Sound.play(capture ? "capture" : "move"); }
+  }
+  let waitT = null;
+  async function refresh() {
+    if (board.busy()) { clearTimeout(waitT); waitT = setTimeout(refresh, 200); return; }   // you hold a piece
+    if (refreshing) { again = true; return; }
+    refreshing = true;
+    try {
+      const n = await api(`/api/game/${gid}`);
+      syncServer(n.now);
+      const before = lastPly();
+      const changed = JSON.stringify(n.moves) !== JSON.stringify(g.moves);
+      g = n;
+      const fresh = g.moves.filter((m) => m.ply > before);
+      if (state.follow) state.ply = lastPly();
+      head();
+      if (changed) { notation(); charts(); toolsState(); }
+      if (fresh.length && state.line) realMoves(fresh);
+      else if (fresh.length && state.follow && !state.puzzle) moveSound(lastPly(), (fresh[fresh.length - 1].san || "").includes("x"));
+      if (!state.puzzle) position(true);
+      if (!$("#g-why textarea:focus")) why();
+      if (g.meta.ended && es) { es.close(); es = null; }
+    } catch (e) { console.warn("game refresh failed; the next event retries:", e); }
+    refreshing = false;
+    if (again) { again = false; refresh(); }
+  }
+  function onLiveState(st) {
+    if (st.missing) return;
+    syncServer(st.now);
+    if (g.live) g.live.clock = st.clock;
+    // move the board at once (the Kafka tail); the move list and evals follow with the refresh
+    if (st.ply > lastPly() && state.follow && !state.line && !state.puzzle && st.fen && st.fen !== board.fen && !board.busy()) {
+      const n0 = fenPieces(board.fen).size;
+      board.set(st.fen, { lastMove: st.last_uci, arrows: [], animate: true });
+      moveSound(st.ply, fenPieces(st.fen).size < n0);
     }
-    P.sel = it.legal.some((u) => u.startsWith(sq)) ? sq : null;
-    renderPuzzle();
+    const sig = [st.ply, st.eval_ply, st.risk_w, st.risk_b, st.ended, (st.alerted || []).join()].join("|");
+    if (sig !== lastSig) { lastSig = sig; refresh(); }
   }
 
   const keys = (e) => {
-    if (e.target.matches("textarea,input,select") || state.puzzle) return;
+    if (e.target.matches("textarea,input,select")) return;
+    if (e.key === "Escape") { if (state.line) { e.preventDefault(); exitLine(); } return; }
+    if (state.puzzle) return;
     const k = { ArrowLeft: "prev", ArrowRight: "next", Home: "first", End: "last", ArrowUp: "first", ArrowDown: "last" }[e.key];
     if (k) { e.preventDefault(); nav(k); }
   };
   document.addEventListener("keydown", keys);
   cleanup.push(() => document.removeEventListener("keydown", keys));
-  head(); notation(); why(); charts(); position(); toolsState();
+  head(); notation(); why(); charts(); position(false); toolsState();
   if (puzzleParam) startPuzzle();
-  const resize = () => charts() || position();
   let rt = null;
-  const onResize = () => { clearTimeout(rt); rt = setTimeout(resize, 150); };
+  const onResize = () => { clearTimeout(rt); rt = setTimeout(charts, 150); };
   window.addEventListener("resize", onResize);
   cleanup.push(() => window.removeEventListener("resize", onResize));
 
-  if (isLive && !g.meta.ended) {
-    const timer = setInterval(async () => {
-      try {
-        const n = await api(`/api/game/${gid}`);
-        const changed = JSON.stringify(n.moves) !== JSON.stringify(g.moves);
-        const follow = state.follow;
-        g = n;
-        if (follow) state.ply = lastPly();
-        head();
-        if (changed) { notation(); charts(); toolsState(); }
-        if (!state.puzzle) position();
-        if (!$("#g-why textarea:focus")) why();
-        if (g.meta.ended) clearInterval(timer);
-      } catch (_) { /* keep trying */ }
-    }, 2000);
-    cleanup.push(() => clearInterval(timer));
+  if (liveNow()) {
+    es = new EventSource(`/api/live/stream?ids=${gid}`);
+    es.onmessage = (ev) => onLiveState(JSON.parse(ev.data));
+    const slow = setInterval(() => { if (!es || es.readyState === 2) refresh(); }, 10000);   // if the stream drops
+    cleanup.push(() => { clearInterval(slow); clearTimeout(waitT); if (es) es.close(); });
   }
 }
 
@@ -955,7 +1521,7 @@ async function recent() {
         <td class="muted small">${esc(String(r.finished_at || r.requested_at || "").slice(0, 16).replace("T", " "))}</td></tr>`;
     }).join("") : `<tr><td class="empty">None yet.</td></tr>`;
     $$("tr[data-p]", tb).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/investigate/${tr.dataset.p}`; }));
-  } catch (_) { /* keep the page */ }
+  } catch (e) { console.warn("recent investigations failed:", e); }
 }
 
 // ------------------------------------------------------------------ live
@@ -965,10 +1531,12 @@ async function liveView(view) {
   let arrowsOn = localStorage.getItem("cw-live-arrow") !== "off";
   let rows = [];
   const states = {};
+  let cards = {};   // game id -> {el, board, st, line, lastPly, liveFen}
   let es = null;
   view.innerHTML = `
     <h1>Live</h1>
-    <p class="muted">Games the live pipeline follows: Lichess TV channels, watchlist players and games you ask for. Tick games to watch them side by side; boards move as Lichess sends each move, evals and risk scores follow a few seconds later.</p>
+    <p class="muted">Games the live pipeline follows: Lichess TV channels, watchlist players and games you ask for. Tick games to watch them side by side: pieces move as Lichess sends each move, evals and risk scores follow a few seconds later.
+      <b>Move a piece on any board to predict the next move</b>: the board turns light, and you are told what the player really played.</p>
     <div class="live-grid" style="margin-top:12px">
       <div class="card">
         <h2>Follow a game</h2>
@@ -1015,49 +1583,71 @@ async function liveView(view) {
     es = null;
     if (!selected.length) return;
     es = new EventSource(`/api/live/stream?ids=${selected.join(",")}`);
-    es.onmessage = (ev) => { const st = JSON.parse(ev.data); states[st.game_id] = st; drawBoard(st.game_id); };
+    es.onmessage = (ev) => {
+      const st = JSON.parse(ev.data);
+      syncServer(st.now);
+      states[st.game_id] = st;
+      drawBoard(st.game_id);
+    };
   }
   function drawBoards() {
     const box = $("#boards");
+    cards = {};
     box.innerHTML = selected.length ? selected.map((id) => `<div class="mini" id="mb-${id}"><div class="empty">Waiting for ${id}…</div></div>`).join("")
       : `<div class="card empty">Tick games on the left to watch them here.</div>`;
     selected.forEach(drawBoard);
   }
-  // Each card is built once; updates touch only its parts, and the board takes its size from CSS
-  // (the old code measured the card and set a pixel size, which made the grid track grow each update).
+
+  // Each card is built once; updates touch only its parts, and the board takes its size from CSS.
   function drawBoard(id) {
     const el = document.getElementById("mb-" + id);
     const st = states[id];
     if (!el || !st) return;
-    if (st.missing) { el.innerHTML = `<div class="empty">${id}: not in the live feed (yet).<br><button data-x="${id}">remove</button></div>`; el.dataset.built = ""; bindX(el); return; }
-    if (!el.dataset.built) {
+    if (st.missing) {
+      el.innerHTML = `<div class="empty">${id}: not in the live feed (yet).<br><button data-x="${id}">remove</button></div>`;
+      delete cards[id];
+      bindX(el);
+      return;
+    }
+    let C = cards[id];
+    if (!C) {
       el.innerHTML = `<div class="players" data-p="b"></div>
         <div class="board-wrap"><div class="evalslot"></div><div class="board-box"></div></div>
         <div class="players" data-p="w"></div>
+        <div class="predict-strip" hidden></div>
         <div class="reason"></div>
         <div class="foot"><span class="muted"></span>
         <span><a href="#/game/${id}">details ›</a> · <a href="https://lichess.org/${id}" target="_blank" rel="noopener">Lichess ↗</a> · <a href="javascript:void 0" data-x="${id}" title="stop watching">✕</a></span></div>`;
-      el.dataset.built = "1";
       bindX(el);
+      C = cards[id] = { el, line: null, lastPly: null, liveFen: null };
+      C.board = new Board($(".board-box", el), { interactive: true, onMove: (mv, how, before) => cardMove(id, mv, before) });
     }
+    const prevPly = C.lastPly, prevFen = C.liveFen;
+    C.st = st;
     const cp = st.mate != null && st.mate !== 0 ? (st.mate > 0 ? 1000 : -1000) : st.eval_cp;
     const worst = (st.risk_b ?? 0) > (st.risk_w ?? 0) ? "b" : "w";
     const reasons = (worst === "w" ? st.reasons_w : st.reasons_b) || [];
-    const toMove = st.fen && st.fen.split(" ")[1];
-    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(s === "w" ? st.white : st.black)}</b> <span class="muted">${(s === "w" ? st.white_elo : st.black_elo) ?? ""}</span> ${riskBadge(s === "w" ? st.risk_w : st.risk_b)} ${streakBadge(st.engine && st.engine[s])}</span><span class="clock ${s === toMove && !st.ended ? "on" : ""}">${clock(st.clocks && st.clocks[s])}</span>`;
-    const set = (sel, html) => { const n = $(sel, el); if (n.innerHTML !== html) n.innerHTML = html; };
+    const mat = material(st.fen);
+    const pl = (s) => `<span><span class="side-dot ${s}"></span><b>${esc(s === "w" ? st.white : st.black)}</b> <span class="muted">${(s === "w" ? st.white_elo : st.black_elo) ?? ""}</span> ${riskBadge(s === "w" ? st.risk_w : st.risk_b)} ${streakBadge(st.engine && st.engine[s])}${capsHtml(mat, s, false)}</span>${liveClockHtml(st.clock, s, st.ended)}`;
     el.classList.toggle("alert", (st.alerted || []).length > 0);
-    set('[data-p="b"]', pl("b"));
-    set('[data-p="w"]', pl("w"));
-    set(".evalslot", evalBar(cp));
-    const arrow = arrowsOn && st.best_after && !st.ended ? st.best_after : null;
-    const key = `${st.fen}|${st.last_uci}|${arrow}`;
-    if (el.dataset.pos !== key) {
-      $(".board-box", el).innerHTML = boardSvg(st.fen, { lastUci: st.last_uci, arrows: arrow ? [{ uci: arrow, color: ARROW.engine }] : [] });
-      el.dataset.pos = key;
+    setIn(el, '[data-p="b"]', pl("b"));
+    setIn(el, '[data-p="w"]', pl("w"));
+    if (!C.line && C.board.busy()) {   // you hold a piece: the board waits; a move you make becomes a prediction
+      clearTimeout(C.retry);
+      C.retry = setTimeout(() => drawBoard(id), 200);
+      return;
     }
+    if (!C.line) {
+      const arrow = arrowsOn && st.best_after && !st.ended ? st.best_after : null;
+      C.board.set(st.fen, { lastMove: st.last_uci, arrows: arrow ? [{ uci: arrow, color: ARROW.engine }] : [], animate: true });
+      setIn(el, ".evalslot", evalBar(cp));
+    } else if (prevPly != null && st.ply > prevPly) {
+      cardAlert(id, C, prevFen, prevPly);   // you are predicting: the board stays on your line
+    }
+    C.lastPly = st.ply;
+    C.liveFen = st.fen;
     // a newly evaluated move that was the engine's top choice: flash the board
-    if (st.eval_ply && el.dataset.evalPly && +st.eval_ply > +el.dataset.evalPly && st.last_match === true) {
+    if (st.eval_ply && el.dataset.evalPly && +st.eval_ply > +el.dataset.evalPly && st.last_match === true && !C.line) {
       const bb = $(".board-box", el);
       bb.classList.remove("flash");
       void bb.offsetWidth;
@@ -1065,17 +1655,108 @@ async function liveView(view) {
       bb.dataset.label = "⚡ engine move";
     }
     if (st.eval_ply) el.dataset.evalPly = st.eval_ply;
-    set(".reason", reasons.length ? `${esc(worst === "w" ? st.white : st.black)}: ${reasons.map(esc).join(" · ")}` : "");
-    set(".foot > span.muted", `${esc(st.speed || "")} · move ${Math.ceil((st.ply || 0) / 2)}${st.eval_ply ? ` · eval at ${Math.ceil(st.eval_ply / 2)}` : ""}${st.ended ? ` · finished ${esc(st.result || "")}` : ""}`);
+    setIn(el, ".reason", reasons.length ? `${esc(worst === "w" ? st.white : st.black)}: ${reasons.map(esc).join(" · ")}` : "");
+    setIn(el, ".foot > span.muted", `${esc(st.speed || "")} · move ${Math.ceil((st.ply || 0) / 2)}${st.eval_ply ? ` · eval at ${Math.ceil(st.eval_ply / 2)}` : ""}${st.ended ? ` · finished ${esc(st.result || "")}` : ""}`);
   }
   function bindX(el) { $$("[data-x]", el).forEach((a) => a.addEventListener("click", () => { toggle(a.dataset.x, false); drawList(); })); }
+
+  // ---------------------------------------------------------- predicting on a card
+  const cardFen = (C) => (C.line.moves.length ? C.line.moves[C.line.moves.length - 1].fen : C.line.baseFen);
+  function cardMove(id, mv, before) {
+    const C = cards[id];
+    if (!C) return;
+    if (!C.line) {
+      const atLive = !C.st.ended && before === C.liveFen;
+      C.line = { baseFen: before, basePly: C.lastPly, atLive, predicting: atLive, moves: [], evals: {}, news: [] };
+      C.board.setLight(true);
+    }
+    C.line.moves.push(mv);
+    strip(id);
+    cardEval(id);
+  }
+  function cardUndo(id) {
+    const C = cards[id];
+    if (!C || !C.line) return;
+    C.line.moves.pop();
+    if (!C.line.moves.length) return cardExit(id);
+    const m = C.line.moves[C.line.moves.length - 1];
+    C.board.set(m.fen, { lastMove: m.uci, check: checkSq(m.fen, m.san), arrows: [] });
+    strip(id);
+    cardEval(id);
+  }
+  function cardExit(id) {
+    const C = cards[id];
+    if (!C || !C.line) return;
+    C.line = null;
+    C.board.setLight(false);
+    C.board.banner(null);
+    strip(id);
+    drawBoard(id);   // slides back to the live position
+  }
+  async function cardEval(id) {
+    const C = cards[id];
+    if (!C || !C.line) return;
+    const L = C.line, fen = cardFen(C);
+    if (!L.evals[fen]) {
+      try { L.evals[fen] = await engineEval(fen); } catch (_) { return; }
+    }
+    if (C.line !== L || cardFen(C) !== fen) return;
+    const ev = L.evals[fen];
+    setIn(C.el, ".evalslot", evalBar(cpOf(ev)));
+    C.board.setArrows(arrowsOn && ev.best ? [{ uci: ev.best, color: ARROW.engine }] : []);
+    strip(id);
+  }
+  function strip(id) {
+    const C = cards[id], s = $(".predict-strip", C.el);
+    if (!C.line) { s.hidden = true; s.innerHTML = ""; return; }
+    const L = C.line, ev = L.evals[cardFen(C)];
+    const sc = predScore(id);
+    s.hidden = false;
+    s.innerHTML = `<span class="ps-tag">${L.predicting ? "🔮" : "🔍"}</span><span class="ps-moves" title="your line">${L.moves.map((m) => esc(m.san)).join(" ")}</span>
+      <span class="ps-eval">${ev ? esc(evalText(ev)) : ""}</span>
+      <span class="ps-btns"><button class="small" data-ps="undo" title="Take back your last move">↶</button><button class="small" data-ps="live" title="Back to the live position (Esc)">⟲ live</button></span>
+      ${L.news.slice(-2).map((n) => `<div class="ps-alert">${newsHtml(n)}</div>`).join("")}${sc.tries ? `<div class="ps-score muted">predictions here: ${sc.hits} of ${sc.tries} right</div>` : ""}`;
+    $$("[data-ps]", s).forEach((b) => b.addEventListener("click", () => (b.dataset.ps === "undo" ? cardUndo(id) : cardExit(id))));
+  }
+  const newsHtml = (n) => `${n.text || "…"}${n.verdict ? " " + n.verdict : ""}`;
+  async function cardAlert(id, C, prevFen, prevPly) {
+    const st = C.st, L = C.line, n = st.ply - prevPly;
+    const entry = { text: null, verdict: "" };
+    if (L.atLive && L.basePly === prevPly && L.moves.length && n === 1) {   // your first move was the prediction
+      const hit = L.moves[0].uci === st.last_uci;
+      predScore(id, hit);
+      entry.verdict = hit ? `<span class="ok">✓ called it</span>` : `<span class="bad">✗ you had ${esc(L.moves[0].san)}</span>`;
+    }
+    L.atLive = false;
+    L.news.push(entry);
+    let san = null;
+    if (n === 1 && prevFen && st.last_uci) {
+      try { const mv = (await legalMoves(prevFen)).find((m) => m.uci === st.last_uci); san = mv ? mv.san : null; } catch (_) { /* uci only */ }
+    }
+    if (C.line !== L || cards[id] !== C) return;
+    const side = n === 1 ? fenTurn(prevFen) : null;
+    const who = side ? esc(side === "w" ? st.white : st.black) : "";
+    const txt = san ? `${Math.ceil(st.ply / 2)}${side === "w" ? "." : "…"} ${esc(san)}` : n === 1 ? esc(st.last_uci) : `${n} moves`;
+    entry.text = `${who ? `<b>${who}</b> played ` : ""}<b>${txt}</b>`;
+    C.board.banner(`<span>${newsHtml(entry)}</span><button data-bn="1">⟲ live</button>`, 6000);
+    $("[data-bn]", C.board.bannerEl).addEventListener("click", () => cardExit(id));
+    strip(id);
+    Sound.play("alert");
+    notifyTitle(`${san || "a move"} played`);
+  }
+
+  const keys = (e) => {
+    if (e.key === "Escape" && !e.target.matches("textarea,input,select")) Object.keys(cards).forEach(cardExit);
+  };
+  document.addEventListener("keydown", keys);
+  cleanup.push(() => document.removeEventListener("keydown", keys));
 
   $("#lv-ended").addEventListener("change", drawList);
   $("#lv-arrow").checked = arrowsOn;
   $("#lv-arrow").addEventListener("change", (e) => {
     arrowsOn = e.target.checked;
     localStorage.setItem("cw-live-arrow", arrowsOn ? "on" : "off");
-    selected.forEach(drawBoard);
+    selected.forEach((id) => (cards[id] && cards[id].line ? cardEval(id) : drawBoard(id)));
   });
   $("#lv-none").addEventListener("click", () => { selected = []; save(); connect(); drawBoards(); drawList(); });
   $("#lv-top").addEventListener("click", () => {
@@ -1115,7 +1796,25 @@ async function liveView(view) {
   cleanup.push(() => { clearInterval(timer); if (es) es.close(); $("#status").textContent = ""; });
 }
 
-// ------------------------------------------------------------------ theme + start
+// ------------------------------------------------------------------ settings, theme, start
+(function settings() {
+  const sel = $("#pieceset");
+  const cur = usePieceSet(localStorage.getItem("cw-pieces") || "fresca");
+  sel.innerHTML = Object.entries(PIECE_SETS).map(([k, t]) => `<option value="${k}" ${k === cur ? "selected" : ""} title="${esc(t)}">${k}</option>`).join("");
+  sel.addEventListener("change", () => usePieceSet(sel.value));
+  const snd = $("#sound");
+  const draw = () => {
+    snd.textContent = Sound.on ? "🔊" : "🔇";
+    snd.title = Sound.on ? "Sound on: moves and alerts (click to mute)" : "Sound off (click to turn on)";
+  };
+  draw();
+  snd.addEventListener("click", () => {
+    Sound.on = !Sound.on;
+    localStorage.setItem("cw-sound", Sound.on ? "on" : "off");
+    draw();
+    if (Sound.on) { Sound.unlock(); Sound.play("move"); }
+  });
+})();
 (function theme() {
   const saved = localStorage.getItem("cw-theme");
   if (saved) document.documentElement.dataset.theme = saved;

@@ -133,3 +133,62 @@ def test_engine_pass_with_stockfish():
     assert all(m["engine_best"] and m["best_after"] and m["engine_best_san"] for m in out)
     assert out[1]["engine_best"] == out[0]["best_after"]       # best before a move = best reply to the last one
     assert isinstance(out[0]["engine_match"], bool) and out[0]["eval_cp"] is not None
+
+
+def test_position_info_gives_legal_moves_with_san_and_fen():
+    pytest.importorskip("fastapi")
+    from ui.app import position_info
+
+    start = position_info("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+    assert start["turn"] == "w" and len(start["moves"]) == 20 and start["check"] is None and start["over"] is None
+    e4 = next(m for m in start["moves"] if m["uci"] == "e2e4")
+    assert e4["san"] == "e4" and e4["fen"].startswith("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b")
+    # castling, promotion (four choices) and check are all in the list
+    pos = position_info("4k3/1P6/8/8/8/8/8/4K2R w K - 0 1")
+    ucis = {m["uci"] for m in pos["moves"]}
+    assert "e1g1" in ucis and {"b7b8q", "b7b8n", "b7b8r", "b7b8b"} <= ucis
+    assert next(m for m in pos["moves"] if m["uci"] == "b7b8q")["san"] == "b8=Q+"
+    mate = position_info("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")
+    assert mate["check"] == "e1" and mate["over"] == "checkmate" and mate["moves"] == []
+    with pytest.raises(ValueError):
+        position_info("8/8/8/8/8/8/8/8 w - - 0 1")          # no kings
+
+
+def test_live_clock_runs_for_the_side_to_move():
+    pytest.importorskip("fastapi")
+    from ui.app import live_clock
+
+    moves = [{"ply": 1, "side": "w", "clock_s": 180, "ts": 100.0},
+             {"ply": 2, "side": "b", "clock_s": 178, "ts": 103.0},
+             {"ply": 3, "side": "w", "clock_s": 175, "clock_w": 175, "clock_b": 178, "ts": 110.0}]
+    c = live_clock(moves, 180, ended=False)
+    assert c == {"w": 175, "b": 178, "turn": "b", "since": 110.0, "running": True}
+    assert live_clock(moves[:1], 180, ended=False)["running"] is False     # clocks start after both first moves
+    assert live_clock(moves, 180, ended=True)["running"] is False
+    assert live_clock([], 300, ended=False) == {"w": 300, "b": 300, "turn": "w", "since": None, "running": False}
+
+
+def test_live_tail_wakes_waiters_on_a_move():
+    import threading
+    import time
+
+    from common import config
+    from ui.live_tail import LiveTail
+
+    tail = LiveTail()
+    seen = tail.versions(["abcdEFGH"])
+    got = {}
+
+    def waiter():
+        t0 = time.time()
+        got["vers"] = tail.wait_change(["abcdEFGH"], seen, timeout=5.0)
+        got["waited"] = time.time() - t0
+
+    th = threading.Thread(target=waiter)
+    th.start()
+    time.sleep(0.2)
+    tail._apply(config.T_MOVES_LIVE, {"game_id": "abcdEFGH", "type": "move", "ply": 1, "side": "w", "uci": "e2e4",
+                                      "fen": "x", "clock_s": 60, "clock_w": 60, "clock_b": 60, "ts": 1.0})
+    th.join(5)
+    assert got["vers"] != seen and got["waited"] < 2.0
+    assert tail.snapshot("abcdEFGH")["moves"][1]["clock_b"] == 60

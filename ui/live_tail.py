@@ -3,6 +3,8 @@
 The eval workers and the streaming job add Stockfish evals and risk scores a few seconds later
 (MongoDB live_games); this tail lets the boards move as soon as Lichess sends a move.
 On start it rewinds LOOKBACK_S so games already in progress have their earlier moves.
+Each game has a version number that goes up with every event, so the live stream can wait for a
+change in the games it shows instead of polling.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ class LiveTail:
     def __init__(self):
         self.games: dict[str, dict] = {}
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)   # notified on every event
         self.ok = False          # connected to Kafka
         self.error: str | None = None
         self._stop = threading.Event()
@@ -49,6 +52,20 @@ class LiveTail:
                             "last_uci": last.get("uci") if last else None, "finished": g.get("finished", False),
                             "last_ts": g["last_ts"]})
             return out
+
+    def versions(self, ids: list[str]) -> tuple[int, ...]:
+        with self.lock:
+            return self._versions(ids)
+
+    def _versions(self, ids: list[str]) -> tuple[int, ...]:
+        return tuple(self.games.get(i, {}).get("ver", 0) for i in ids)
+
+    def wait_change(self, ids: list[str], seen: tuple[int, ...] | None, timeout: float) -> tuple[int, ...]:
+        """Block until one of these games changes (or timeout); returns their versions."""
+        with self.changed:
+            if seen is not None:
+                self.changed.wait_for(lambda: self._versions(ids) != seen, timeout)
+            return self._versions(ids)
 
     # ------------------------------------------------------------ consuming
     def _consumer(self):
@@ -78,7 +95,8 @@ class LiveTail:
                 log.warning("live tail connected to %s", config.KAFKA_BOOTSTRAP)
                 last_prune = time.time()
                 while not self._stop.is_set():
-                    for msg in c.consume(num_messages=500, timeout=1.0):
+                    # short timeout: consume() waits for a full batch until then, and moves should show at once
+                    for msg in c.consume(num_messages=500, timeout=0.1):
                         if msg.error():
                             continue
                         self._apply(msg.topic(), json.loads(msg.value()))
@@ -101,16 +119,21 @@ class LiveTail:
                 if g:
                     g["finished"] = True
                     g["last_ts"] = m.get("ts") or time.time()
+                    g["ver"] = g.get("ver", 0) + 1
+                    self.changed.notify_all()
                 return
             if g is None:
-                g = self.games[gid] = {"meta": {}, "moves": {}, "start_fen": None, "last_ts": 0.0}
+                g = self.games[gid] = {"meta": {}, "moves": {}, "start_fen": None, "last_ts": 0.0, "ver": 0}
             g["meta"] = {k: m.get(k) for k in ("source", "speed", "base_s", "inc_s", "white", "black",
                                                  "white_elo", "black_elo")}
             g["last_ts"] = m.get("ts") or time.time()
             if m.get("type") == "start":
                 g["start_fen"] = m.get("fen")
             elif m.get("type") == "move" and m.get("ply"):
-                g["moves"][m["ply"]] = {k: m.get(k) for k in ("ply", "side", "uci", "fen", "clock_s", "ts")}
+                g["moves"][m["ply"]] = {k: m.get(k) for k in ("ply", "side", "uci", "fen", "clock_s", "clock_w",
+                                                               "clock_b", "ts")}
+            g["ver"] = g.get("ver", 0) + 1
+            self.changed.notify_all()
 
     def _prune(self) -> None:
         cutoff = time.time() - IDLE_DROP_S

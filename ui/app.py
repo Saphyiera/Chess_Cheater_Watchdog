@@ -16,6 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import chess
@@ -40,6 +41,7 @@ TAIL = LiveTail()
 # engine work for requests runs on 2 fixed threads (one Stockfish each), not on the web server's pool
 ENGINE_POOL = ThreadPoolExecutor(2, thread_name_prefix="ui-sf")
 PUZZLE_NODES = 150_000
+EVAL_NODES = 200_000   # prediction / analysis boards: about 0.2 s a position
 
 
 @asynccontextmanager
@@ -228,6 +230,8 @@ def live_view(game_id: str) -> dict | None:
         m = dict(raw.get(p, {}))
         m.update({k: v for k, v in evaluated.get(p, {}).items() if v is not None})
         moves.append(m)
+    seen = _last_seen(doc, {"last_ts": (tail or {}).get("last_ts")})
+    clock = live_clock(moves, meta.get("base_s"), meta["ended"] or time.time() - seen > STALE_S)
     scores = doc.get("scores", {})
     features = {s: (scores.get(s) or {}).get("features") or {} for s in ("w", "b")}
     peers = {s: R.peers_for(baselines(), meta.get("speed"), meta.get("white_elo" if s == "w" else "black_elo"))
@@ -241,7 +245,8 @@ def live_view(game_id: str) -> dict | None:
     view["live"] = {"scores": {s: {k: v for k, v in (scores.get(s) or {}).items() if k != "features"}
                                for s in ("w", "b")},
                     "risk_hist": doc.get("risk_hist", {}), "updated_at": _iso(doc.get("updated_at")),
-                    "alert_threshold": config.alert_threshold()}
+                    "alert_threshold": config.alert_threshold(), "clock": clock}
+    view["now"] = time.time()
     return view
 
 
@@ -282,13 +287,25 @@ def live_games(hours: float = 3.0):
     return {"rows": rows, "kafka": TAIL.ok}
 
 
-def _clocks(tail: dict | None, doc: dict) -> dict:
-    out = {"w": None, "b": None}
-    moves = list((tail or {}).get("moves", {}).values()) or doc.get("moves", [])
-    for m in sorted(moves, key=lambda m: m["ply"]):
-        if m.get("clock_s") is not None:
-            out[m["side"]] = m["clock_s"]
-    return out
+def live_clock(moves: list[dict], base_s, ended: bool) -> dict:
+    """Both clocks as of the last move and when it arrived (`since`, epoch seconds).
+
+    The side to move's clock runs from `since`: the browser counts it down. Lichess starts the clocks
+    only after each side's first move, so nothing runs before ply 2, nor after the game ended.
+    """
+    clk = {"w": base_s, "b": base_s}
+    moves = sorted(moves, key=lambda m: m.get("ply") or 0)
+    for m in moves:
+        for s in ("w", "b"):
+            if m.get(f"clock_{s}") is not None:
+                clk[s] = m[f"clock_{s}"]
+        if m.get("clock_s") is not None and m.get("side") in clk:
+            clk[m["side"]] = m["clock_s"]
+    last = moves[-1] if moves else None
+    turn = ("b" if last.get("side") == "w" else "w") if last else "w"
+    since = last.get("ts") if last else None
+    running = bool(last and since and not ended and (last.get("ply") or 0) >= 2)
+    return {"w": clk["w"], "b": clk["b"], "turn": turn, "since": since, "running": running}
 
 
 def engine_stats(moves: list[dict]) -> dict[str, dict]:
@@ -307,9 +324,10 @@ def engine_stats(moves: list[dict]) -> dict[str, dict]:
     return out
 
 
-BOARD_FIELDS = ["white", "black", "white_elo", "black_elo", "speed", "source", "ended", "result", "alerted",
-                "updated_at", "scores"] + [f"moves.{k}" for k in ("ply", "side", "uci", "fen", "eval_cp", "mate",
-                                                                  "clock_s", "engine_match", "best_after")]
+BOARD_FIELDS = ["white", "black", "white_elo", "black_elo", "speed", "source", "base_s", "ended", "result",
+                "alerted", "updated_at", "scores"] + [f"moves.{k}" for k in ("ply", "side", "uci", "fen", "eval_cp",
+                                                                             "mate", "clock_s", "engine_match",
+                                                                             "best_after", "ts")]
 
 
 def board_state(ids: list[str]) -> dict[str, dict]:
@@ -333,8 +351,10 @@ def board_state(ids: list[str]) -> dict[str, dict]:
         row = _live_row(doc, tsum)
         row.pop("idle_s", None)   # changes every second: would resend every board each tick
         last_eval = (doc.get("moves") or [{}])[-1] if doc.get("moves") else {}
+        clock_moves = list((tail or {}).get("moves", {}).values()) or doc.get("moves", [])
+        base_s = doc.get("base_s") or ((tail or {}).get("meta") or {}).get("base_s")
         row.update({"eval_cp": last_eval.get("eval_cp"), "mate": last_eval.get("mate"),
-                    "eval_ply": last_eval.get("ply"), "clocks": _clocks(tail, doc),
+                    "eval_ply": last_eval.get("ply"), "clock": live_clock(clock_moves, base_s, row["ended"]),
                     "engine": engine_stats(doc.get("moves", [])),
                     # the engine's suggestion is shown only while the board shows the evaluated position
                     "best_after": last_eval.get("best_after") if last_eval.get("ply") == row["ply"] else None,
@@ -347,24 +367,31 @@ def board_state(ids: list[str]) -> dict[str, dict]:
 
 @app.get("/api/live/stream")
 def live_stream(ids: str = Query(..., description="comma-separated game ids"), max_s: int = 3600):
-    """Server-sent events: the state of each selected game whenever it changes (checked every second)."""
+    """Server-sent events: the state of each selected game whenever it changes.
+
+    Wakes up as soon as the Kafka tail sees a move in one of these games, and at least every second for
+    evals and risk scores (MongoDB). Each event carries the server time (`now`) for the running clocks.
+    """
     wanted = [i for i in ids.split(",") if re.fullmatch(r"[A-Za-z0-9]{8}", i)][:12]
 
     def events():
         sent: dict[str, str] = {}
         t_end = time.time() + max_s
+        seen = None
         yield "retry: 3000\n\n"
         while time.time() < t_end:
+            t0 = time.time()
             try:
                 for gid, st in board_state(wanted).items():
                     body = json.dumps(st, default=str)
                     if sent.get(gid) != body:
                         sent[gid] = body
-                        yield f"data: {body}\n\n"
+                        yield f"data: {json.dumps({**st, 'now': round(time.time(), 3)}, default=str)}\n\n"
             except Exception as exc:  # noqa: BLE001 - report and keep the stream open
                 yield f"event: problem\ndata: {json.dumps(str(exc)[:200])}\n\n"
             yield ": keep-alive\n\n"
-            time.sleep(1.0)
+            seen = TAIL.wait_change(wanted, seen, timeout=1.0)
+            time.sleep(max(0.0, 0.1 - (time.time() - t0)))   # at most 10 updates a second
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -543,3 +570,59 @@ def grade(req: Grade):
         return ENGINE_POOL.submit(_grade, req.fen, req.uci, req.played).result(timeout=60)
     except ValueError as exc:
         raise HTTPException(400, f"bad position or move: {exc}") from exc
+
+
+# ---------------------------------------------------------------- boards you can play on
+
+@lru_cache(maxsize=4096)
+def position_info(fen: str) -> dict:
+    """Legal moves of a position with their SAN and resulting FEN, so the browser can move pieces
+    without a chess library: prediction and analysis lines, puzzles."""
+    board = chess.Board(fen)
+    if not board.is_valid():
+        raise ValueError(f"not a legal position ({board.status()!r})")
+    moves = []
+    for mv in board.legal_moves:
+        san = board.san(mv)
+        board.push(mv)
+        moves.append({"uci": mv.uci(), "san": san, "fen": board.fen()})
+        board.pop()
+    outcome = board.outcome()
+    king = board.king(board.turn)
+    return {"fen": board.fen(), "turn": "w" if board.turn == chess.WHITE else "b",
+            "check": chess.square_name(king) if board.is_check() and king is not None else None,
+            "over": outcome.termination.name.lower() if outcome else None, "moves": moves}
+
+
+@app.get("/api/position")
+def position(fen: str = Query(..., max_length=120)):
+    try:
+        return position_info(fen.strip())
+    except ValueError as exc:
+        raise HTTPException(400, f"bad position: {exc}") from exc
+
+
+@lru_cache(maxsize=2048)
+def _eval_fen(fen: str) -> dict:
+    board = chess.Board(fen)
+    r = engine.analyse(board, nodes=EVAL_NODES)
+    pv_san, b = [], board.copy()
+    for u in (r["lines"][0].get("pv") if r["lines"] else None) or []:
+        mv = chess.Move.from_uci(u)
+        if mv not in b.legal_moves:
+            break
+        pv_san.append(b.san(mv))
+        b.push(mv)
+        if len(pv_san) == 6:
+            break
+    return {"fen": fen, "eval_cp": r["cp"], "mate": r["mate"], "best": r["best"], "pv_san": pv_san}
+
+
+@app.get("/api/eval")
+def eval_position(fen: str = Query(..., max_length=120)):
+    """Stockfish on one position (White's point of view), for the prediction and analysis boards."""
+    try:
+        position_info(fen.strip())   # validates
+        return ENGINE_POOL.submit(_eval_fen, fen.strip()).result(timeout=30)
+    except ValueError as exc:
+        raise HTTPException(400, f"bad position: {exc}") from exc

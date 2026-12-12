@@ -7,7 +7,9 @@
   * follow requests: game ids a reviewer asked for in the review app (MongoDB follow_requests)
 
 moves.live value: {type: start|move, game_id, source, speed, base_s, inc_s, white, black,
-                   white_elo, black_elo, ply, side, uci, fen, clock_s, ts}
+                   white_elo, black_elo, ply, side, uci, fen, clock_s, clock_w, clock_b, ts}
+  clock_s = the mover's clock after the move; clock_w/clock_b = both clocks at that moment;
+  ts = when the producer received the move (epoch seconds): the side to move's clock runs from then.
 
     python -m ingest.live_producers --channels blitz bullet rapid
 """
@@ -90,7 +92,8 @@ class Producers:
         clock = d.get("wc") if side == "w" else d.get("bc")
         kafka_util.send(self.prod, config.T_MOVES_LIVE, meta["game_id"],
                         {"type": "move", **meta, "source": source, "ply": ply, "side": side, "uci": lm,
-                         "fen": fen, "clock_s": clock, "ts": time.time()})
+                         "fen": fen, "clock_s": clock, "clock_w": d.get("wc"), "clock_b": d.get("bc"),
+                         "ts": time.time()})
 
     def emit_finished(self, game_id: str, source: str):
         try:
