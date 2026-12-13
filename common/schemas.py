@@ -102,5 +102,6 @@ def move_event_schema():
         T.StructField("engine_match", T.BooleanType()),   # the player chose it
         T.StructField("best_after", T.StringType()),      # engine's best reply after this move
         T.StructField("result", T.StringType()),
-        T.StructField("ts", T.DoubleType()),            # producer timestamp (epoch s), for latency
+        T.StructField("ts", T.DoubleType()),            # producer timestamp (epoch s): event time
+        T.StructField("sent_ts", T.DoubleType()),       # replays only: when the event was sent, for latency
     ])

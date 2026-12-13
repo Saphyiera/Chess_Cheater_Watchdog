@@ -130,7 +130,7 @@ class Producers:
         db = storage.try_mongo_db()
         if db is None:
             return []
-        return [d["_id"] for d in db.watchlist.find({}, {"_id": 1}).sort("score", -1).limit(300)]
+        return [d["_id"] for d in db[config.C_WATCHLIST].find({}, {"_id": 1}).sort("score", -1).limit(300)]
 
     def watchlist_loop(self):
         while not self.stop.is_set():

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 314" width="720" height="314" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">After the changes: a micro-batch of the game query at 400 and 1,600 games</title><desc id="d">After, 400 games: Parquet archive 1.01 s, Spark: read the batch, checkpoint 1.01 s, MongoDB reads and writes 0.42 s, Features and model 0.10 s, Elasticsearch and Kafka 0.04 s; On a volume, 400 games: Parquet archive 0.17 s, Spark: read the batch, checkpoint 0.58 s, MongoDB reads and writes 0.40 s, Features and model 0.10 s, Elasticsearch and Kafka 0.03 s; After, 1,600 games: Parquet archive 3.37 s, Spark: read the batch, checkpoint 1.99 s, MongoDB reads and writes 2.51 s, Features and model 0.35 s, Elasticsearch and Kafka 0.16 s; On a volume, 1,600 games: Parquet archive 1.79 s, Spark: read the batch, checkpoint 1.82 s, MongoDB reads and writes 2.14 s, Features and model 0.34 s, Elasticsearch and Kafka 0.14 s</desc>
+<rect width="720" height="314" rx="8" fill="#ffffff"/>
+<rect x="64" y="16" width="11" height="11" rx="2" fill="#f2a600"/>
+<text x="80" y="26" font-size="12.5" fill="#191919">Parquet archive</text>
+<rect x="193.5" y="16" width="11" height="11" rx="2" fill="#ee7fac"/>
+<text x="209.5" y="26" font-size="12.5" fill="#191919">Spark: read the batch, checkpoint</text>
+<rect x="447.20000000000005" y="16" width="11" height="11" rx="2" fill="#008a17"/>
+<text x="463.20000000000005" y="26" font-size="12.5" fill="#191919">MongoDB reads and writes</text>
+<rect x="64" y="36" width="11" height="11" rx="2" fill="#6a4ce2"/>
+<text x="80" y="46" font-size="12.5" fill="#191919">Features and model</text>
+<rect x="214.2" y="36" width="11" height="11" rx="2" fill="#ec4647"/>
+<text x="230.2" y="46" font-size="12.5" fill="#191919">Elasticsearch and Kafka</text>
+<line x1="187.0" y1="76.0" x2="187.0" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="187.0" y="286.0" font-size="12" fill="#666666" text-anchor="middle">0 s</text>
+<line x1="279.6" y1="76.0" x2="279.6" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="279.6" y="286.0" font-size="12" fill="#666666" text-anchor="middle">2 s</text>
+<line x1="372.2" y1="76.0" x2="372.2" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="372.2" y="286.0" font-size="12" fill="#666666" text-anchor="middle">4 s</text>
+<line x1="464.8" y1="76.0" x2="464.8" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="464.8" y="286.0" font-size="12" fill="#666666" text-anchor="middle">6 s</text>
+<line x1="557.4" y1="76.0" x2="557.4" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="557.4" y="286.0" font-size="12" fill="#666666" text-anchor="middle">8 s</text>
+<line x1="650.0" y1="76.0" x2="650.0" y2="268.0" stroke="#ececea" stroke-width="1"/>
+<text x="650.0" y="286.0" font-size="12" fill="#666666" text-anchor="middle">10 s</text>
+<text x="418.5" y="304.0" font-size="12" fill="#666666" text-anchor="middle">seconds per micro-batch (mean)</text>
+<text x="175.0" y="111.0" font-size="12.5" fill="#191919" text-anchor="end">After, 400 games</text>
+<rect x="187.0" y="94" width="44.9" height="26" rx="2" fill="#f2a600"><title>After, 400 games: Parquet archive 1.01 s</title></rect>
+<rect x="233.9" y="94" width="45.0" height="26" rx="2" fill="#ee7fac"><title>After, 400 games: Spark: read the batch, checkpoint 1.01 s</title></rect>
+<rect x="280.9" y="94" width="17.3" height="26" rx="2" fill="#008a17"><title>After, 400 games: MongoDB reads and writes 0.42 s</title></rect>
+<rect x="300.2" y="94" width="2.6" height="26" rx="2" fill="#6a4ce2"><title>After, 400 games: Features and model 0.10 s</title></rect>
+<rect x="304.8" y="94" width="0.8" height="26" rx="2" fill="#ec4647"><title>After, 400 games: Elasticsearch and Kafka 0.04 s</title></rect>
+<text x="314.5" y="111.0" font-size="12.5" fill="#191919"><tspan font-weight="600">2.6 s</tspan></text>
+<text x="175.0" y="157.0" font-size="12.5" fill="#191919" text-anchor="end">On a volume, 400 games</text>
+<rect x="187.0" y="140" width="5.9" height="26" rx="2" fill="#f2a600"><title>On a volume, 400 games: Parquet archive 0.17 s</title></rect>
+<rect x="194.9" y="140" width="24.9" height="26" rx="2" fill="#ee7fac"><title>On a volume, 400 games: Spark: read the batch, checkpoint 0.58 s</title></rect>
+<rect x="221.8" y="140" width="16.5" height="26" rx="2" fill="#008a17"><title>On a volume, 400 games: MongoDB reads and writes 0.40 s</title></rect>
+<rect x="240.2" y="140" width="2.6" height="26" rx="2" fill="#6a4ce2"><title>On a volume, 400 games: Features and model 0.10 s</title></rect>
+<rect x="244.9" y="140" width="0.8" height="26" rx="2" fill="#ec4647"><title>On a volume, 400 games: Elasticsearch and Kafka 0.03 s</title></rect>
+<text x="254.3" y="157.0" font-size="12.5" fill="#191919"><tspan font-weight="600">1.3 s</tspan></text>
+<text x="175.0" y="203.0" font-size="12.5" fill="#191919" text-anchor="end">After, 1,600 games</text>
+<rect x="187.0" y="186" width="153.8" height="26" rx="2" fill="#f2a600"><title>After, 1,600 games: Parquet archive 3.37 s</title></rect>
+<rect x="342.8" y="186" width="90.0" height="26" rx="2" fill="#ee7fac"><title>After, 1,600 games: Spark: read the batch, checkpoint 1.99 s</title></rect>
+<rect x="434.8" y="186" width="114.0" height="26" rx="2" fill="#008a17"><title>After, 1,600 games: MongoDB reads and writes 2.51 s</title></rect>
+<rect x="550.8" y="186" width="14.0" height="26" rx="2" fill="#6a4ce2"><title>After, 1,600 games: Features and model 0.35 s</title></rect>
+<rect x="566.8" y="186" width="5.4" height="26" rx="2" fill="#ec4647"><title>After, 1,600 games: Elasticsearch and Kafka 0.16 s</title></rect>
+<text x="582.2" y="203.0" font-size="12.5" fill="#191919"><tspan font-weight="600">8.4 s</tspan></text>
+<text x="175.0" y="249.0" font-size="12.5" fill="#191919" text-anchor="end">On a volume, 1,600 games</text>
+<rect x="187.0" y="232" width="80.8" height="26" rx="2" fill="#f2a600"><title>On a volume, 1,600 games: Parquet archive 1.79 s</title></rect>
+<rect x="269.8" y="232" width="82.1" height="26" rx="2" fill="#ee7fac"><title>On a volume, 1,600 games: Spark: read the batch, checkpoint 1.82 s</title></rect>
+<rect x="353.9" y="232" width="96.9" height="26" rx="2" fill="#008a17"><title>On a volume, 1,600 games: MongoDB reads and writes 2.14 s</title></rect>
+<rect x="452.8" y="232" width="13.9" height="26" rx="2" fill="#6a4ce2"><title>On a volume, 1,600 games: Features and model 0.34 s</title></rect>
+<rect x="468.7" y="232" width="4.4" height="26" rx="2" fill="#ec4647"><title>On a volume, 1,600 games: Elasticsearch and Kafka 0.14 s</title></rect>
+<text x="483.1" y="249.0" font-size="12.5" fill="#191919"><tspan font-weight="600">6.2 s</tspan></text>
+</svg>

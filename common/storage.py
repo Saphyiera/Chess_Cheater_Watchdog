@@ -37,11 +37,11 @@ def try_mongo_db():
 
 def ensure_mongo_indexes(db) -> None:
     db.labels.create_index("checked_at")
-    db.watchlist.create_index("score")
+    db[config.C_WATCHLIST].create_index("score")
     db.player_profiles.create_index([("player", 1), ("speed", 1)], unique=True)
-    db.live_games.create_index("updated_at", expireAfterSeconds=6 * 3600)
-    db.live_players.create_index("updated_at", expireAfterSeconds=24 * 3600)
-    db.live_players.create_index([("player", 1), ("last_ts", -1)])
+    db[config.C_LIVE_GAMES].create_index("updated_at", expireAfterSeconds=6 * 3600)
+    db[config.C_LIVE_PLAYERS].create_index("updated_at", expireAfterSeconds=24 * 3600)
+    db[config.C_LIVE_PLAYERS].create_index([("player", 1), ("last_ts", -1)])
 
 
 # ---------------------------------------------------------------- labels

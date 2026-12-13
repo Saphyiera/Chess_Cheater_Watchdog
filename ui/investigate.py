@@ -202,13 +202,14 @@ class Investigator:
         pf = F.add_account_age(F.add_z_scores(pf, baselines), pd.DataFrame(columns=["player", "created_at"]),
                                at=datetime.now(timezone.utc).replace(tzinfo=None))
         pf["risk_score"] = model.predict(pf)
+        pf["explain"] = M.explain(model, pf)
         threshold = config.alert_threshold()
         speeds = []
         for r in pf.sort_values("n_games", ascending=False).to_dict("records"):
             speeds.append({"speed": r["speed"], "n_games": r["n_games"], "n_eval_games": r["n_eval_games"],
                            "band": r["band"], "risk_score": r["risk_score"], "above": r["risk_score"] >= threshold,
                            "reasons": M.top_reasons(r), "acc_mean": r["acc_mean"], "pct_best": r.get("pct_best"),
-                           "z": {k: r.get(f"z_{k}") for k in F.SUSPICION_DIRECTION}})
+                           "z": {k: r.get(f"z_{k}") for k in F.SUSPICION_DIRECTION}, "explain": r["explain"]})
 
         # game pages
         feats = {(r["game_id"], r["side"]): r for r in gf.to_dict("records")}

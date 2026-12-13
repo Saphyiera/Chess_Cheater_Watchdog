@@ -1,9 +1,11 @@
 """Player sessions of the speed layer (common.sessions): what the Spark state keeps and emits."""
 import json
+import math
 
 import pandas as pd
 import pytest
 
+from common import features as F
 from common import sessions as S
 
 
@@ -33,7 +35,7 @@ def test_a_session_scores_all_of_a_players_live_games_together():
     assert feats["score_mean"] == pytest.approx(1.0)   # won as White (1-0) and as Black (0-1)
     assert feats["band"] == 1800
     row = S.summary_row(s, closed=False)
-    assert (row["n_games"], row["n_eval_moves"], row["first_ts"]) == (2, 40, 1000.0)
+    assert (row["first_ts"], json.loads(row["session"])) == (1000.0, s)   # the driver computes the features
 
 
 def test_a_session_keeps_its_most_recent_games_and_its_id():
@@ -43,6 +45,9 @@ def test_a_session_keeps_its_most_recent_games_and_its_id():
     assert sorted(s["games"]) == ["g1", "g2", "g3"]
     assert s["first_ts"] == 200.0
     assert s["id"] == "bob|bullet|100"   # the id is the session's, not its oldest game's
+    at_once = S.add_events(S.new_session("bob", "bullet"), pd.concat(
+        [_events(f"g{k}", "w", range(11, 21, 2), 100.0 * (k + 1), acc=80.0) for k in range(4)]), max_games=3)
+    assert (at_once["id"], sorted(at_once["games"])) == (s["id"], sorted(s["games"]))   # same in one batch
 
 
 def test_a_replayed_move_replaces_the_same_ply():
@@ -69,5 +74,92 @@ def test_summary_row_matches_the_spark_output_schema():
     row = S.summary_row(s, closed=True)
     assert list(row) == [field.split()[0] for field in S.OUTPUT_DDL.split(", ")]
     assert row["closed"] is True
-    assert json.loads(row["games"])[0]["game_id"] == "g"
-    assert json.loads(row["features"])["player"] == "dan"
+    assert json.loads(row["session"])["games"]["g"]["side"] == "w"
+    assert row["player"] == "dan" and row["session_id"] == "dan|blitz|10"
+
+
+def _games(session):
+    return sorted(session["games"])
+
+
+def test_a_long_idle_gap_splits_the_session_even_inside_one_batch():
+    gap = S.SESSION_GAP_S
+    g1 = _events("g1", "w", range(11, 31, 2), 1000.0, acc=90.0, result="1-0")   # ends near 1101
+    g2 = _events("g2", "b", range(12, 32, 2), 1200.0, acc=80.0)                  # 99 s later: same session
+    g3 = _events("g3", "w", range(11, 31, 2), 1300.0 + gap, acc=70.0)           # idle > gap: a new session
+    closed, s = S.fold(S.new_session("erin", "blitz"), pd.concat([g3, g1, g2]))  # any order in the batch
+    assert [_games(c) for c in closed] == [["g1", "g2"]]
+    assert closed[0]["id"] == "erin|blitz|1000"
+    assert _games(s) == ["g3"] and s["id"] == f"erin|blitz|{int(1300 + gap)}"
+
+
+def test_sessions_do_not_depend_on_how_events_are_cut_into_batches():
+    gap = S.SESSION_GAP_S
+    frames = [_events(f"g{k}", "w", range(11, 21, 2), t0, acc=80.0, result="1-0")
+              for k, t0 in enumerate([0.0, 500.0, 600.0 + gap, 700.0 + 3 * gap, 800.0 + 3 * gap])]
+    events = pd.concat(frames, ignore_index=True)
+
+    def run(cuts):
+        ended, s = [], S.new_session("finn", "rapid")
+        for part in cuts:
+            c, s = S.fold(json.loads(json.dumps(s)), part)   # the state goes through JSON between batches
+            ended += c
+        return [(c["id"], _games(c)) for c in ended] + [(s["id"], _games(s))]
+
+    one_batch = run([events])
+    assert one_batch == [("finn|rapid|0", ["g0", "g1"]), (f"finn|rapid|{int(600 + gap)}", ["g2"]),
+                         (f"finn|rapid|{int(700 + 3 * gap)}", ["g3", "g4"])]
+    assert run([events.iloc[i:i + 1] for i in range(len(events))]) == one_batch   # one event per batch
+    assert run([events.iloc[:7], events.iloc[7:19], events.iloc[19:]]) == one_batch
+
+
+def test_fold_of_nothing_changes_nothing():
+    s = S.new_session("gus", "blitz")
+    assert S.fold(s, _events("g", "w", [], 0.0, acc=80.0)) == ([], s)
+
+
+def _features_one_session(session):
+    """The reference: one session's frames on their own (how the stateful step computed them before)."""
+    moves = S.session_moves(session)
+    if moves.empty:
+        return None, []
+    gf = F.game_features_frame(moves)
+    row = F.player_features_frame(gf).iloc[0].to_dict()
+    feats = {k: (v if k in F.PLAYER_KEY_COLS else S._val(v)) for k, v in row.items()}
+    feats["band"] = int(feats["band"]) if feats.get("band") is not None else None
+    games = sorted(({"game_id": r["game_id"], "side": r["side"], "n_eval_moves": int(r["n_eval_moves"]),
+                     "acc_mean": S._val(r["acc_mean"]), "pct_best": S._val(r["pct_best"]),
+                     "score": S._val(r["score"]), "result": session["games"][r["game_id"]]["result"],
+                     "start_ts": session["games"][r["game_id"]]["start_ts"]} for r in gf.to_dict("records")),
+                   key=lambda x: x["start_ts"])
+    return feats, games
+
+
+def test_a_micro_batch_of_sessions_gets_the_features_of_each_on_its_own():
+    gap = S.SESSION_GAP_S
+    ev = pd.concat([_events("g1", "w", range(11, 41, 2), 0.0, acc=91.0, think=2.0, result="1-0"),
+                    _events("g2", "b", range(12, 30, 2), 400.0, acc=64.0, think=9.0, result="1/2-1/2")])
+    long = _events("g3", "w", range(11, 31, 2), 1000.0, acc=77.0)
+    long.loc[long.index[5:], "ts"] += gap + 60      # idle in the middle of g3: it is split between two sessions
+    ended, open_ = S.fold(S.new_session("hana", "blitz"), pd.concat([ev, long]))
+    other = S.add_events(S.new_session("hana", "bullet"), _events("g1", "b", range(12, 30, 2), 5.0, acc=50.0,
+                                                                  result="0-1"))   # the same game id elsewhere
+    no_moves = S.add_events(S.new_session("ivan", "rapid"), _events("g9", "w", [], 0.0, acc=0.0, result="1-0"))
+    no_moves["games"]["g9"] = {"side": "w", "elo": 1500.0, "opp_elo": None, "base_s": 600.0, "result": "0-1",
+                               "start_ts": 9.0, "last_ts": 9.0, "moves": {}}   # an end without moves
+    sessions = [*ended, open_, other, no_moves, S.new_session("jo", "blitz")]
+    assert [len(s["games"]) for s in sessions] == [3, 1, 1, 1, 0]
+    got = S.sessions_features(sessions)
+    assert len(got) == len(sessions)
+    for s, (feats, games) in zip(sessions, got, strict=True):
+        ref_feats, ref_games = _features_one_session(s)
+        assert games == ref_games
+        assert (feats is None) == (ref_feats is None)
+        if feats is not None:
+            assert feats.keys() == ref_feats.keys() and feats["player"] == s["player"]
+            for k, v in ref_feats.items():
+                same = (v is None and feats[k] is None) or v == feats[k] or (
+                    isinstance(v, float) and math.isnan(v) and math.isnan(feats[k]))
+                assert same, (k, v, feats[k])
+    assert got[-2:] == [(None, []), (None, [])]
+    assert S.sessions_features([]) == []

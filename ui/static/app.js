@@ -10,6 +10,8 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (x, d = 1) => (x == null || Number.isNaN(x) ? "–" : Number(x).toFixed(d));
 const pct = (x, d = 0) => (x == null ? "–" : (100 * x).toFixed(d) + "%");
+// a risk score: whole percent, but 99.5% and up keep a decimal rather than read as a certain "100%"
+const riskPct = (x) => (x == null ? "–" : x >= 0.995 || (x > 0 && x < 0.005) ? (100 * x).toFixed(1) + "%" : pct(x));
 const SPEEDS = ["bullet", "blitz", "rapid", "classical"];
 let THRESHOLD = 0.8;
 let cleanup = [];
@@ -611,6 +613,7 @@ async function route() {
     if (parts[0] === "player") { setNav("queue"); await playerView(view, decodeURIComponent(parts[1])); }
     else if (parts[0] === "game") { setNav(""); await gameView(view, parts[1], params.get("side"), params.get("puzzle") === "1"); }
     else if (parts[0] === "live") { setNav("live"); await liveView(view); }
+    else if (parts[0] === "graph") { setNav("graph"); await graphView(view, params); }
     else if (parts[0] === "investigate") { setNav("investigate"); await investigateView(view, parts[1] ? decodeURIComponent(parts[1]).toLowerCase() : ""); }
     else { setNav("queue"); await queueView(view, params); }
   } catch (e) {
@@ -688,6 +691,97 @@ function zBar(z, w = 170) {
 }
 const Z_LEGEND = `<div class="legend"><span><i style="background:var(--div-neg)"></i>more human-like than peers</span><span><i style="background:var(--div-pos)"></i>more engine-like than peers</span><span>scale ±3σ</span></div>`;
 
+// ------------------------------------------------------------------ how the model got to a score (waterfall)
+// J7 and the investigations store it (common.models.explain): from the model's starting point each signal
+// pushes the score up (more engine-like) or down, biggest push first, signals past the top 8 summed into
+// one bar; the last bar ends at the player's score.
+const ptsText = (d) => {
+  const a = Math.abs(d) * 100, s = a >= 0.95 ? a.toFixed(0) : a >= 0.05 ? a.toFixed(1) : "0";
+  return s === "0" ? "±0" : `${d > 0 ? "+" : "−"}${s}`;
+};
+const WHY_NOTE = "Each bar is measured in the order shown, biggest push first. The model adds up evidence on a log-odds scale, where the same push moves the score more near 50% than near 0% or 100%, so in another order a bar would show a different number of points; the bars always end at the player's score. A feature and its comparison with peers (σ) count as one signal. The pushes come from the model's own trees (TreeSHAP).";
+function whyLegend(threshold) {
+  return `<span><i style="background:var(--div-pos)"></i>raises the risk (more engine-like)</span><span><i style="background:var(--div-neg)"></i>lowers it</span>` +
+    (threshold != null ? `<span><i class="dash"></i>alert threshold (${pct(threshold)})</span>` : "");
+}
+function whySentence(ex) {
+  const bars = (ex.bars || []).filter((b) => b.key !== "other");
+  const up = bars.filter((b) => b.to - b.from >= 0.005).slice(0, 2), down = bars.filter((b) => b.from - b.to >= 0.005).slice(0, 2);
+  const one = (b) => `${esc(b.label)} (${esc(b.value)}, ${ptsText(b.to - b.from)} points)`;
+  let s = `The model starts every player at ${pct(ex.start)}. `;
+  s += up.length ? `For this player <b>${up.map(one).join("</b> and <b>")}</b> pushed the score up the most` : "For this player no signal pushed the score up much";
+  if (down.length) s += `, while ${down.map(one).join(" and ")} pulled it down`;
+  return `${s}; it ends at <b>${riskPct(ex.score)}</b>.`;
+}
+function whyTable(ex) {
+  const odds = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
+  return `<table class="t small"><thead><tr><th>Signal</th><th>This player</th><th class="num">Score before</th><th class="num">After</th><th class="num">Change (points)</th><th class="num">Log-odds</th></tr></thead><tbody>
+    <tr><td>model's starting point</td><td class="muted">average for the players it learned from</td><td></td><td class="num">${pct(ex.start, 1)}</td><td></td><td></td></tr>
+    ${ex.bars.map((b) => `<tr><td>${esc(b.label)}</td><td>${esc(b.value)}</td><td class="num">${pct(b.from, 1)}</td><td class="num">${pct(b.to, 1)}</td><td class="num">${ptsText(b.to - b.from)}</td><td class="num">${odds(b.logodds)}</td></tr>`).join("")}
+    <tr><td><b>score</b></td><td></td><td></td><td class="num"><b>${pct(ex.score, 1)}</b></td><td></td><td></td></tr></tbody></table>`;
+}
+function whyBlock(ex, threshold, key) {
+  return `<div class="chart-title"><b>How the model got to ${riskPct(ex.score)}</b><div class="legend">${whyLegend(threshold)}</div></div>
+    <p class="small chart-note">${whySentence(ex)}</p>
+    <div class="chart" data-why="${key}"></div>
+    <p class="muted small chart-note">${WHY_NOTE}</p>
+    <details class="tbl"><summary>The numbers behind the chart</summary>${whyTable(ex)}</details>`;
+}
+
+function whyChart(el, ex, threshold) {
+  const rows = [{ kind: "start", label: "model's starting point", value: "", from: 0, to: ex.start },
+    ...ex.bars.map((b) => ({ kind: "bar", ...b })), { kind: "end", label: "this player's score", value: "", from: 0, to: ex.score }];
+  const W = Math.min(920, Math.max(560, el.clientWidth || 800)), nameW = 226, valW = 122, rowH = 26, barH = 14;
+  const M = { l: nameW + valW + 18, r: 44, t: 24, b: threshold != null ? 22 : 6 };
+  const H = M.t + rows.length * rowH + M.b, pw = W - M.l - M.r;
+  const x = (p) => M.l + Math.max(0, Math.min(1, p)) * pw;
+  const yc = (i) => M.t + i * rowH + rowH / 2;
+  const halo = 'stroke="var(--surface-1)" stroke-width="3" paint-order="stroke" stroke-linejoin="round"';
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="How the model got from ${pct(ex.start)} to ${riskPct(ex.score)}, one bar per signal">`;
+  svg += `<rect class="hl" x="0" y="0" width="${W}" height="${rowH}" rx="4" fill="var(--text-primary)" opacity=".05" style="display:none"/><g class="axis">`;
+  for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+    svg += `<line class="gridline" x1="${x(t)}" x2="${x(t)}" y1="${M.t - 4}" y2="${M.t + rows.length * rowH}"/><text x="${x(t)}" y="${M.t - 9}" text-anchor="middle">${t * 100}%</text>`;
+  }
+  svg += `</g><line x1="0" x2="${W}" y1="${M.t + (rows.length - 1) * rowH}" y2="${M.t + (rows.length - 1) * rowH}" stroke="var(--border)"/>`;
+  if (threshold != null) {
+    const tx = x(threshold);
+    svg += `<line x1="${tx}" x2="${tx}" y1="${M.t - 4}" y2="${M.t + rows.length * rowH + 4}" stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="5 4"/>` +
+      `<text x="${tx}" y="${H - 6}" text-anchor="middle" font-size="11" fill="var(--text-secondary)">alert threshold ${pct(threshold)}</text>`;
+  }
+  rows.forEach((r, i) => {
+    const y = yc(i), total = r.kind !== "bar", lo = Math.min(r.from, r.to), hi = Math.max(r.from, r.to), up = r.to >= r.from;
+    const name = r.label.length > 34 ? r.label.slice(0, 33) + "…" : r.label;
+    svg += `<text x="0" y="${y + 4}" font-size="12" fill="var(--text-primary)"${r.kind === "end" ? ' font-weight="650"' : ""}>${esc(name)}</text>`;
+    if (r.value) svg += `<text x="${nameW + valW}" y="${y + 4}" font-size="12" fill="var(--text-secondary)" text-anchor="end">${esc(r.value)}</text>`;
+    const fill = r.kind === "start" ? "var(--div-mid)" : r.kind === "end" ? "var(--text-secondary)" : up ? "var(--div-pos)" : "var(--div-neg)";
+    svg += `<rect x="${x(lo)}" y="${y - barH / 2}" width="${Math.max(2, x(hi) - x(lo))}" height="${barH}" rx="2" fill="${fill}"/>`;
+    const text = total ? riskPct(r.to) : ptsText(r.to - r.from);
+    const right = total || up || x(lo) - M.l < 34;   // a push down is labelled on its left, unless there is no room
+    svg += `<text x="${right ? x(hi) + 6 : x(lo) - 6}" y="${y + 4}" font-size="12" fill="var(--text-primary)" text-anchor="${right ? "start" : "end"}" ${halo}${r.kind === "end" ? ' font-weight="650"' : ""}>${text}</text>`;
+    if (i < rows.length - 1 && r.kind !== "end") {   // the running score carries on to the next bar
+      svg += `<line x1="${x(r.to)}" x2="${x(r.to)}" y1="${y + barH / 2}" y2="${y + rowH - barH / 2}" stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="2 2"/>`;
+    }
+  });
+  svg += `<rect x="0" y="${M.t}" width="${W}" height="${rows.length * rowH}" fill="transparent"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  const svgEl = $("svg", el), tip = $(".tip", el), hl = $("rect.hl", el);
+  svgEl.addEventListener("mousemove", (ev) => {
+    const b = svgEl.getBoundingClientRect(), k = W / b.width, i = Math.floor(((ev.clientY - b.top) * k - M.t) / rowH);
+    const r = rows[i];
+    if (!r) { tip.style.display = "none"; hl.style.display = "none"; return; }
+    hl.setAttribute("y", M.t + i * rowH); hl.style.display = "";
+    tip.innerHTML = r.kind === "start" ? `<b>Model's starting point: ${pct(r.to, 1)}</b><br><span class="muted">its average for the players it learned from, before it looks at this player</span>`
+      : r.kind === "end" ? `<b>This player's score: ${pct(r.to, 1)}</b>${threshold != null ? `<br><span class="muted">${r.to >= threshold ? "above" : "below"} the alert threshold (${pct(threshold)})</span>` : ""}`
+      : `<b>${esc(r.label)}</b>${r.value ? `: ${esc(r.value)}` : ""}<br>moves the score from ${pct(r.from, 1)} to ${pct(r.to, 1)} (${ptsText(r.to - r.from)} points)` +
+        `<br><span class="muted">${r.logodds >= 0 ? "+" : "−"}${Math.abs(r.logodds).toFixed(2)} on the model's log-odds scale${r.key === "other" ? "; these signals together" : ""}</span>`;
+    tip.style.display = "block";
+    const s = el.getBoundingClientRect().width / W;
+    tip.style.left = Math.max(0, Math.min(x(Math.max(r.from, r.to)) * s + 10, el.clientWidth - tip.offsetWidth - 4)) + "px";
+    tip.style.top = Math.max(0, (M.t + i * rowH) * s - tip.offsetHeight - 4) + "px";
+  });
+  svgEl.addEventListener("mouseleave", () => { tip.style.display = "none"; hl.style.display = "none"; });
+}
+
 // ------------------------------------------------------------------ decision panel
 function decisionPanel(player, current, note, gameId) {
   const id = "dec-" + Math.random().toString(36).slice(2, 8);
@@ -741,12 +835,13 @@ async function playerView(view, name) {
         <td class="num">${sessionRisk(r, p.session_rules)}</td></tr>`).join("")}</tbody></table>
       <p class="muted small">${sessionNote(p.session_rules)}</p>` : ""}</div>` : ""}
     <div class="card" style="margin-top:12px">${decisionPanel(p.player, p.review.decision, p.review.note)}</div>
-    ${entries.length ? "" : `<div class="card empty" style="margin-top:12px">Not in the review queue; only live data for this player.</div>`}
+    ${entries.length ? "" : `<div class="card empty" style="margin-top:12px">Not in the review queue${p.live.length || sessions.length ? "; only live data for this player" : ""}.</div>`}
     ${entries.map((e, i) => `
     <div class="card" style="margin-top:12px">
       <div class="why-head"><h2>${esc(e.speed)} · ${esc(e.month)}</h2>
-        <span class="big">${(e.risk_score * 100).toFixed(0)}%</span><span class="muted">model risk · rank ${e.rank} · rating band ${e.band}–${e.band + 199} · ${e.n_games} games (${e.n_eval_games} with evals)</span></div>
+        <span class="big">${riskPct(e.risk_score)}</span><span class="muted">model risk · rank ${e.rank} · rating band ${e.band}–${e.band + 199} · ${e.n_games} games (${e.n_eval_games} with evals)</span></div>
       <div>${(e.reasons || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
+      ${e.explain ? whyBlock(e.explain, p.alert_threshold, i) : ""}
       <div class="row wrap" style="margin-top:8px">
         <div class="grow" style="min-width:360px">
           <h3>Compared with players of the same rating and time control</h3>
@@ -771,8 +866,12 @@ async function playerView(view, name) {
       <p class="small chart-note" data-tvd-sum="${i}"></p>
       <div class="chart" data-tvd="${i}"></div>
       <details class="tbl"><summary>The numbers behind the chart</summary><div data-tvd-tbl="${i}"></div></details>` : ""}
-    </div>`).join("")}`;
+    </div>`).join("")}
+    ${opponentsCard(p.player, p.opponents)}`;
   $$("tr[data-g]", view).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/game/${tr.dataset.g}?side=${tr.dataset.s}`; }));
+  entries.forEach((e, i) => { const el = $(`[data-why="${i}"]`, view); if (el) whyChart(el, e.explain, p.alert_threshold); });
+  const ego = $("[data-ego]", view);
+  if (ego) egoChart(ego, p.player, p.opponents);
   const edges = p.difficulty_edges || DIFF_EDGES;
   entries.forEach((e, i) => {
     const el = $(`[data-tvd="${i}"]`, view);
@@ -787,6 +886,305 @@ async function playerView(view, name) {
     $(`[data-tvd-sum="${i}"]`, view).innerHTML = thinkSentence(p.player, ch.stats, edges);
     $(`[data-tvd-tbl="${i}"]`, view).innerHTML = thinkTable(ch.stats, edges, curve);
   });
+}
+
+// ------------------------------------------------------------------ opponent graph (J8)
+// Who played whom in the lake's games. A status is Lichess's verdict now (the label crawler): banned for a
+// terms-of-service violation, closed, open, or not checked yet. Never a model feature (common/graph.py):
+// Lichess pairs banned accounts with each other, so "plays banned accounts" partly means "already banned".
+const intFmt = (n) => (n == null ? "–" : Number(n).toLocaleString("en"));
+const plural = (n, w) => `${w}${n === 1 ? "" : "s"}`;
+const signed = (v) => (v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}`);
+function monthRange(ms) {
+  if (!ms || !ms.length) return "";
+  const nm = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en", { month: "long", timeZone: "UTC" });
+  const a = ms[0], b = ms[ms.length - 1];
+  if (ms.length === 1) return `${nm(a)} ${a.slice(0, 4)}`;
+  return a.slice(0, 4) === b.slice(0, 4) ? `${nm(a)}–${nm(b)} ${b.slice(0, 4)}` : `${nm(a)} ${a.slice(0, 4)}–${nm(b)} ${b.slice(0, 4)}`;
+}
+// the lake's games of each month are its dump's first million games: the first hours of the 1st
+function lakeSpan(s) {
+  const w = s.windows;
+  if (!w || !w.length) return monthRange(s.months);
+  const hours = Math.round(Math.max(...w.map((x) => (Date.parse(x.to) - Date.parse(x.from)) / 3.6e6)));
+  const day = (iso) => new Date(`${iso.slice(0, 10)}T00:00:00Z`).toLocaleString("en", { month: "long", day: "numeric", timeZone: "UTC" });
+  const days = w.map((x) => day(x.from)), list = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}` : days[0];
+  return `the first ${hours} hours of ${list}, ${w[w.length - 1].from.slice(0, 4)}`;
+}
+function statusBadge(s) { return s === "flagged" ? labelBadge(1) : s === "open" ? labelBadge(0) : labelBadge(null, s === "closed"); }
+function nodeStyle(status, lead) {
+  if (status === "flagged") return 'fill="var(--critical)" stroke="var(--surface-1)" stroke-width="2"';
+  if (lead) return 'fill="var(--serious)" stroke="var(--surface-1)" stroke-width="2"';
+  if (status === "closed") return 'fill="var(--text-secondary)" stroke="var(--surface-1)" stroke-width="2"';
+  return `fill="var(--surface-1)" stroke="var(--text-secondary)" stroke-width="1.5"${status === "open" ? "" : ' stroke-dasharray="2.5 2"'}`;
+}
+const OPP_LEGEND = `<span><i class="dot" style="background:var(--critical)"></i>banned by Lichess</span><span><i class="dot" style="background:var(--text-secondary)"></i>closed</span>` +
+  `<span><i class="dot hollow"></i>open</span><span><i class="dot hollow dashed"></i>not checked yet</span><span>thicker line: more games together</span>`;
+const edgeW = (g) => Math.min(6, 1 + 1.6 * Math.log2(Math.max(1, g)));
+const EVIDENCE_TXT = { loser_banned: "loser banned by Lichess", loser_closed: "loser's account closed", loser_new: "loser's account was new", short_games: "most games over within 10 moves" };
+const wdl = (r) => `${r.wins}–${r.draws}–${r.losses}`;
+function gameSpan(a, b) {   // "2026-04-01 02:13–09:40", or "2026-04-01 to 05-01" across days
+  if (!a) return "–";
+  if (!b || b.slice(0, 16) === a.slice(0, 16)) return `${a.slice(0, 10)} ${a.slice(11, 16)}`;
+  return b.slice(0, 10) === a.slice(0, 10) ? `${a.slice(0, 10)} ${a.slice(11, 16)}–${b.slice(11, 16)}` : `${a.slice(0, 10)} to ${b.slice(5, 10)}`;
+}
+
+function oppSentence(name, o) {
+  let s = `In the lake's games (${lakeSpan(o)}), <b>${esc(name)}</b> played ${intFmt(o.games)} ${plural(o.games, "game")} against ${intFmt(o.opponents)} ${plural(o.opponents, "opponent")}`;
+  if (!o.checked_opponents) s += `, none of whom the label crawler has checked yet`;
+  else {
+    s += `. Of the ${o.checked_opponents} checked, <b>${o.banned_opponents} ${o.banned_opponents === 1 ? "is" : "are"} banned by Lichess</b>`;
+    if (o.banned_opponents) s += ` (${o.banned_games} ${plural(o.banned_games, "game")} together)`;
+    if (o.closed_opponents) s += ` and ${o.closed_opponents} closed`;
+  }
+  const t = o.top;
+  if (t && t.games >= 2) s += `. Most games against one opponent: <a href="#/player/${encodeURIComponent(t.opponent)}">${esc(t.opponent)}</a> (${t.games}, won–drawn–lost ${wdl(t)})`;
+  return `${s}.`;
+}
+function farmLine(f, name) {
+  const won = f.winner === name, other = won ? f.loser : f.winner;
+  const ev = f.evidence.map((k) => `<span class="chip">${esc(EVIDENCE_TXT[k] || k)}</span>`).join("");
+  return `<div class="small" style="margin-top:6px"><span class="badge serious">possible rating farming</span> ${won ? "Won" : "Lost"} ${fmt(won ? f.winner_pts : f.results - f.winner_pts, 1).replace(".0", "")} of ${f.results} points ${won ? "against" : "to"} <a href="#/player/${encodeURIComponent(other)}">${esc(other)}</a> ${ev}</div>`;
+}
+function oppTable(rows) {
+  const line = (r) => `<tr><td><a href="#/player/${encodeURIComponent(r.opponent)}">${esc(r.opponent)}</a></td><td>${statusBadge(r.status)}</td>
+    <td class="num">${r.games}</td><td class="num">${wdl(r)}</td><td class="num">${r.opp_elo != null ? Math.round(r.opp_elo) : "–"}</td>
+    <td class="num">${r.elo != null && r.opp_elo != null ? signed(Math.round(r.elo - r.opp_elo)) : "–"}</td><td class="num">${r.risk != null ? riskPct(r.risk) : "–"}</td>
+    <td class="num">${esc(gameSpan(r.first_ts, r.last_ts))}${(r.game_ids || []).length ? ` <a href="https://lichess.org/${encodeURIComponent(r.game_ids[0])}" target="_blank" rel="noopener" title="their latest game together, on Lichess">↗</a>` : ""}</td></tr>`;
+  const head = `<thead><tr><th>Opponent</th><th>Status now</th><th class="num">Games</th><th class="num">Won–drawn–lost</th><th class="num">Their rating</th><th class="num">Rating gap</th><th class="num">Their risk</th><th class="num">When (UTC)</th></tr></thead>`;
+  const top = rows.slice(0, 12), rest = rows.slice(12);
+  return `<table class="t small">${head}<tbody>${top.map(line).join("")}</tbody></table>` +
+    (rest.length ? `<details class="tbl"><summary>${rest.length} more ${plural(rest.length, "opponent")}</summary><table class="t small">${head}<tbody>${rest.map(line).join("")}</tbody></table></details>` : "");
+}
+function opponentsCard(name, o) {
+  if (!o) return "";
+  const cl = o.cluster;
+  return `<div class="card" style="margin-top:12px"><h2>Opponents</h2>
+    <p class="sentence">${oppSentence(name, o)}</p>
+    ${cl ? `<p class="small">Part of <a href="#/graph?cluster=${encodeURIComponent(cl._id)}">cluster ${esc(cl._id)}</a>: ${cl.size} banned or high-risk accounts that played each other (${cl.banned} banned, ${cl.leads} high-risk and not banned).</p>` : ""}
+    ${(o.farming || []).map((f) => farmLine(f, name)).join("")}
+    <div class="row wrap" style="margin-top:8px;gap:20px;align-items:flex-start">
+      <div style="flex:0 0 auto"><div class="legend" style="max-width:480px">${OPP_LEGEND}</div><div class="chart" data-ego></div></div>
+      <div class="grow" style="min-width:420px">${oppTable(o.rows)}</div>
+    </div>
+    <p class="muted small">Statuses are Lichess's verdicts now, from the label crawler, which has not reached every player yet. The lake holds the games Lichess analysed plus a calibration sample, so most players appear in only a few of them. Not used by the model: Lichess pairs banned accounts with each other, so playing banned accounts partly means being banned already. <a href="#/graph">The whole graph</a></p>
+  </div>`;
+}
+
+function egoChart(el, name, o, max = 24) {
+  const rows = o.rows.slice(0, max), n = rows.length;
+  const W = Math.min(480, Math.max(340, el.clientWidth || 440)), H = Math.round(W * 0.84), cx = W / 2, cy = H / 2;
+  const R = Math.min(W, H) / 2 - 58, rad = (g) => Math.min(12, 4 + 2 * Math.sqrt(g));
+  const placed = rows.map((r, i) => {
+    const ang = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(n, 1);
+    return { r, ang, x: cx + R * Math.cos(ang), y: cy + R * Math.sin(ang), s: rad(r.games) };
+  });
+  const halo = 'stroke="var(--surface-1)" stroke-width="3" paint-order="stroke" stroke-linejoin="round"';
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(name)} and ${n} of their opponents">`;
+  for (const p of placed) svg += `<line x1="${cx}" y1="${cy}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="var(--text-secondary)" stroke-opacity=".55" stroke-width="${edgeW(p.r.games).toFixed(1)}" stroke-linecap="round"/>`;
+  const named = n <= 14 ? placed : [...placed].sort((a, b) => b.r.games - a.r.games).slice(0, 12);
+  for (const p of placed) svg += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.s}" ${nodeStyle(p.r.status)}/>`;
+  for (const p of named) {
+    const c = Math.cos(p.ang), sn = Math.sin(p.ang), txt = `${p.r.opponent.length > 14 ? p.r.opponent.slice(0, 13) + "…" : p.r.opponent}${p.r.games > 1 ? ` ×${p.r.games}` : ""}`;
+    let x = p.x + c * (p.s + 5), y = p.y + sn * (p.s + 5) + 4, anchor = c > 0.12 ? "start" : c < -0.12 ? "end" : "middle";
+    if (anchor === "middle") y = sn < 0 ? p.y - p.s - 6 : p.y + p.s + 14;
+    svg += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="11" text-anchor="${anchor}" fill="var(--text-primary)" ${halo}>${esc(txt)}</text>`;
+  }
+  svg += `<circle cx="${cx}" cy="${cy}" r="12" fill="var(--text-primary)" stroke="var(--surface-1)" stroke-width="2"/>`;
+  svg += `<text x="${cx}" y="${cy + 28}" font-size="12" font-weight="650" text-anchor="middle" fill="var(--text-primary)" ${halo}>${esc(name)}</text>`;
+  if (o.rows.length > n) svg += `<text x="${W - 4}" y="${H - 6}" font-size="11" text-anchor="end" fill="var(--text-secondary)">+${o.rows.length - n} more in the table</text>`;
+  svg += `<circle class="hl" r="0" fill="none" stroke="var(--accent)" stroke-width="2" style="display:none"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  hoverNodes(el, W, placed.map((p) => ({ x: p.x, y: p.y, s: p.s, key: p.r.opponent, tip: () => oppTip(p.r) })));
+}
+function oppTip(r) {
+  return `<b>${esc(r.opponent)}</b> · ${esc(STATUS_TXT[r.status] || r.status)}<br>${r.games} ${plural(r.games, "game")} together, won–drawn–lost ${wdl(r)}` +
+    `<br><span class="muted">their rating ${r.opp_elo != null ? Math.round(r.opp_elo) : "–"}${r.risk != null ? ` · their model risk ${riskPct(r.risk)}` : ""} · ${esc(gameSpan(r.first_ts, r.last_ts))} UTC · click to open</span>`;
+}
+const STATUS_TXT = { flagged: "banned by Lichess", closed: "account closed", open: "open account", unknown: "not checked yet" };
+
+// tooltip and click for the nodes of a network chart: the nearest node within 18 px of the pointer
+function hoverNodes(el, W, nodes) {
+  const svgEl = $("svg", el), tip = $(".tip", el), hl = $("circle.hl", el);
+  const nearest = (ev) => {
+    const b = svgEl.getBoundingClientRect(), k = W / b.width, px = (ev.clientX - b.left) * k, py = (ev.clientY - b.top) * k;
+    let best = null, bd = (18 * k) ** 2;
+    for (const d of nodes) { const dd = (d.x - px) ** 2 + (d.y - py) ** 2; if (dd < bd) { bd = dd; best = d; } }
+    return best;
+  };
+  svgEl.addEventListener("mousemove", (ev) => {
+    const d = nearest(ev);
+    svgEl.style.cursor = d ? "pointer" : "default";
+    if (!d) { tip.style.display = "none"; hl.style.display = "none"; return; }
+    hl.setAttribute("cx", d.x); hl.setAttribute("cy", d.y); hl.setAttribute("r", d.s + 3); hl.style.display = "";
+    tip.innerHTML = d.tip();
+    tip.style.display = "block";
+    const s = el.getBoundingClientRect().width / W;
+    tip.style.left = Math.max(0, Math.min(d.x * s + 14, el.clientWidth - tip.offsetWidth - 4)) + "px";
+    tip.style.top = Math.max(0, d.y * s - tip.offsetHeight - 10) + "px";
+  });
+  svgEl.addEventListener("mouseleave", () => { tip.style.display = "none"; hl.style.display = "none"; });
+  svgEl.addEventListener("click", (ev) => { const d = nearest(ev); if (d) location.hash = `#/player/${encodeURIComponent(d.key)}`; });
+}
+
+// spring layout (Fruchterman-Reingold) for a cluster: linked accounts pull together, all push apart; a weak
+// pull to the centre keeps separate pieces on screen. Same input, same picture: it starts from a circle.
+function springLayout(nodes, edges, W, H, iters = 320) {
+  const n = nodes.length, k = Math.sqrt((W * H) / Math.max(n, 1)) * 0.62, idx = new Map(nodes.map((p, i) => [p.player, i]));
+  nodes.forEach((p, i) => { const a = (2 * Math.PI * i) / n; p.x = W / 2 + (W / 3) * Math.cos(a); p.y = H / 2 + (H / 3) * Math.sin(a); });
+  const E = edges.map((e) => [idx.get(e.a), idx.get(e.b)]).filter(([i, j]) => i != null && j != null);
+  let t = W / 8;
+  for (let it = 0; it < iters; it++) {
+    const dx = new Float64Array(n), dy = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const x = nodes[i].x - nodes[j].x, y = nodes[i].y - nodes[j].y, d = Math.sqrt(x * x + y * y) || 0.01, f = (k * k) / d / d;
+        dx[i] += x * f; dy[i] += y * f; dx[j] -= x * f; dy[j] -= y * f;
+      }
+    }
+    for (const [i, j] of E) {
+      const x = nodes[i].x - nodes[j].x, y = nodes[i].y - nodes[j].y, d = Math.sqrt(x * x + y * y) || 0.01, f = d / k;
+      dx[i] -= x * f; dy[i] -= y * f; dx[j] += x * f; dy[j] += y * f;
+    }
+    for (let i = 0; i < n; i++) {
+      dx[i] += (W / 2 - nodes[i].x) * 0.04; dy[i] += (H / 2 - nodes[i].y) * 0.04;
+      const d = Math.sqrt(dx[i] * dx[i] + dy[i] * dy[i]) || 1, m = Math.min(d, t);
+      nodes[i].x = Math.max(14, Math.min(W - 14, nodes[i].x + (dx[i] / d) * m));
+      nodes[i].y = Math.max(14, Math.min(H - 14, nodes[i].y + (dy[i] / d) * m));
+    }
+    t = Math.max(0.4, t * 0.975);
+  }
+}
+// each connected piece gets its own spring layout in a box sized to it; the boxes are packed in rows,
+// biggest first, so pieces never fight over the space. Returns the height used.
+function packLayout(nodes, edges, W) {
+  const idx = new Map(nodes.map((p, i) => [p.player, i])), parent = nodes.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  for (const e of edges) { const i = idx.get(e.a), j = idx.get(e.b); if (i != null && j != null) parent[find(i)] = find(j); }
+  const groups = new Map();
+  nodes.forEach((p, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(p); });
+  const parts = [...groups.values()].sort((a, b) => b.length - a.length);
+  let x = 0, y = 0, rowH = 0;
+  for (const part of parts) {
+    const n = part.length, named = n <= 2 ? Math.max(...part.map((p) => (p.lead ? Math.min(16, p.player.length) * 6.4 + 6 : 0))) : 0;   // room for a name
+    const w = Math.min(W, (n === 1 ? 46 : n === 2 ? 110 : Math.max(150, 78 * Math.sqrt(n))) + named), h = n === 1 ? 46 : n === 2 ? 56 : Math.max(120, w * 0.72);
+    if (x + w > W && x > 0) { x = 0; y += rowH; rowH = 0; }
+    const names = new Set(part.map((p) => p.player));
+    springLayout(part, edges.filter((e) => names.has(e.a) && names.has(e.b)), w, h);
+    part.forEach((p) => { p.x += x; p.y += y; });
+    x += w; rowH = Math.max(rowH, h);
+  }
+  return y + rowH;
+}
+const CLUSTER_DRAW = 60;   // a bigger cluster is drawn with the members that played most games inside it
+function clusterChart(el, c) {
+  const shown = [...c.members].sort((a, b) => b.games - a.games || b.lead - a.lead || (a.player < b.player ? -1 : 1)).slice(0, CLUSTER_DRAW);
+  const keep = new Set(shown.map((m) => m.player)), edges = c.edges.filter((e) => keep.has(e.a) && keep.has(e.b));
+  const W = Math.min(900, Math.max(420, el.clientWidth || 800)), nodes = shown.map((m) => ({ ...m }));
+  const H = Math.round(packLayout(nodes, edges, W - 90)) + 8;   // 90 px on the right for the last names
+  const at = new Map(nodes.map((p) => [p.player, p])), rad = (g) => Math.min(11, 4 + 1.6 * Math.sqrt(g));
+  const halo = 'stroke="var(--surface-1)" stroke-width="3" paint-order="stroke" stroke-linejoin="round"';
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Cluster ${esc(c._id)}: ${nodes.length} accounts and the games between them">`;
+  for (const e of edges) { const a = at.get(e.a), b = at.get(e.b); svg += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--text-secondary)" stroke-opacity=".5" stroke-width="${edgeW(e.games).toFixed(1)}" stroke-linecap="round"/>`; }
+  for (const p of nodes) svg += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${rad(p.games)}" ${nodeStyle(p.status, p.lead)}/>`;
+  for (const p of nodes.filter((q) => q.lead || nodes.length <= 16)) {
+    svg += `<text x="${(p.x + rad(p.games) + 4).toFixed(1)}" y="${(p.y + 4).toFixed(1)}" font-size="11" fill="var(--text-primary)" ${halo}>${esc(p.player.length > 16 ? p.player.slice(0, 15) + "…" : p.player)}</text>`;
+  }
+  svg += `<circle class="hl" r="0" fill="none" stroke="var(--accent)" stroke-width="2" style="display:none"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  hoverNodes(el, W, nodes.map((p) => ({ x: p.x, y: p.y, s: rad(p.games), key: p.player,
+    tip: () => `<b>${esc(p.player)}</b> · ${p.lead ? "high risk, not banned" : esc(STATUS_TXT[p.status] || p.status)}<br>${p.games} ${plural(p.games, "game")} against ${p.opponents} other ${plural(p.opponents, "member")} of the cluster` +
+      `<br><span class="muted">${p.risk != null ? `highest model risk in a month ${riskPct(p.risk)} · ` : ""}click to open</span>` })));
+  return nodes.length < c.members.length ? `Showing the ${nodes.length} of ${c.size} accounts with the most games inside the cluster; the list below has them all.` : "";
+}
+
+function rateBars(el, rows) {
+  const W = Math.min(700, Math.max(420, el.clientWidth || 640)), H = 230, M = { l: 44, r: 104, t: 18, b: 52 };
+  const pw = W - M.l - M.r, ph = H - M.t - M.b, bw = pw / rows.length, y = (v) => M.t + (1 - v) * ph;
+  const all = rows.reduce((s, r) => s + r.players, 0), ban = rows.reduce((s, r) => s + r.flagged, 0), base = all ? ban / all : null;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Share of checked players Lichess banned, by the share of their checked opponents it banned"><g class="axis">`;
+  for (const t of [0, 0.25, 0.5, 0.75, 1]) svg += `<line class="gridline" x1="${M.l}" x2="${M.l + pw}" y1="${y(t)}" y2="${y(t)}"/><text x="${M.l - 6}" y="${y(t) + 4}" text-anchor="end">${t * 100}%</text>`;
+  rows.forEach((r, i) => {
+    const xc = M.l + bw * (i + 0.5);
+    svg += `<text x="${xc}" y="${H - M.b + 16}" text-anchor="middle">${esc(r.bucket)}</text><text x="${xc}" y="${H - M.b + 30}" text-anchor="middle">${intFmt(r.players)} ${plural(r.players, "player")}</text>`;
+  });
+  svg += `<text x="${M.l + pw / 2}" y="${H - 6}" text-anchor="middle">share of their checked opponents that Lichess banned</text></g>`;
+  rows.forEach((r, i) => {
+    if (r.rate == null) return;
+    const x = M.l + bw * i + bw * 0.22, w = bw * 0.56, top = y(r.rate);
+    svg += `<rect x="${x}" y="${top}" width="${w}" height="${Math.max(1, y(0) - top)}" rx="3" fill="var(--series-1)"/>`;
+    svg += `<text x="${x + w / 2}" y="${top - 6}" font-size="12" text-anchor="middle" fill="var(--text-primary)">${pct(r.rate, 1)}</text>`;
+  });
+  if (base != null) {
+    svg += `<line x1="${M.l}" x2="${M.l + pw}" y1="${y(base)}" y2="${y(base)}" stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="5 4"/>` +
+      `<text x="${M.l + pw + 6}" y="${y(base) - 3}" font-size="11" fill="var(--text-secondary)">all checked</text><text x="${M.l + pw + 6}" y="${y(base) + 10}" font-size="11" fill="var(--text-secondary)">players: ${pct(base, 1)}</text>`;
+  }
+  el.innerHTML = svg + "</svg>";
+}
+
+async function graphView(view, params) {
+  let d;
+  try { d = await api("/api/graph"); }
+  catch (e) { view.innerHTML = `<h1>Opponent graph</h1><div class="card empty">${esc(e.message)}</div>`; return; }
+  const s = d.summary, rows = s.flag_rate_by_share || [], top = rows[rows.length - 1] || {}, none = rows[0] || {};
+  const ratio = s.banned_pairs_expected ? s.banned_pairs / s.banned_pairs_expected : null;
+  const pick = params.get("cluster") || (d.clusters[0] || {})._id;
+  view.innerHTML = `
+    <h1>Opponent graph</h1>
+    <p class="muted">Who played whom in the lake's games: ${intFmt(s.games)} games between ${intFmt(s.pairs)} pairs of players from ${lakeSpan(s)} (each month's first million games, those with evaluations and a calibration sample). Built by J8 from the lake and Lichess's verdicts as the label crawler found them.</p>
+    <div class="stats">
+      <div class="stat"><b>${intFmt(s.met3)}</b><span>pairs met ${s.rules.repeat_games}+ times (${intFmt(s.met5)} met 5+)</span></div>
+      <div class="stat"><b>${ratio ? ratio.toFixed(1) + "×" : "–"}</b><span>banned accounts met each other, against chance</span></div>
+      <div class="stat"><b>${intFmt(s.clusters)}</b><span>clusters of ${s.rules.min_cluster}+ banned or high-risk accounts</span></div>
+      <div class="stat"><b>${intFmt(s.farming)}</b><span>series that look like rating farming</span></div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h2>Banned accounts play each other</h2>
+      <p class="sentence">Among ${intFmt(s.checked_pairs)} pairs of players the label crawler has checked, ${intFmt(s.banned_pairs)} were two accounts Lichess has banned: ${ratio ? `<b>${ratio.toFixed(1)} times</b> the ${Math.round(s.banned_pairs_expected)} expected if opponents were drawn at random, keeping how many opponents each player had` : ""}. Of checked players with no banned opponent, ${pct(none.rate, 1)} are banned themselves; of those whose checked opponents were mostly banned, <b>${pct(top.rate, 1)}</b>.</p>
+      <div class="chart" id="g-rates"></div>
+      <p class="muted small chart-note">Not a model feature, on purpose: Lichess pairs accounts it has marked with each other, and we do not know when an account was marked, so many of these games were played after the ban. Playing banned accounts then means "already banned" (label leakage). The graph is for reviewers: who a suspect played, and which accounts sit in the same clusters.</p>
+      <details class="tbl"><summary>The numbers behind the chart</summary><table class="t small"><thead><tr><th>Banned share of checked opponents</th><th class="num">Players</th><th class="num">Banned themselves</th><th class="num">Share</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${esc(r.bucket)}</td><td class="num">${intFmt(r.players)}</td><td class="num">${intFmt(r.flagged)}</td><td class="num">${pct(r.rate, 1)}</td></tr>`).join("")}</tbody></table></details>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h2>Clusters: banned or high-risk accounts that played each other</h2>
+      <p class="small">${intFmt(s.cluster_nodes)} accounts are banned by Lichess or scored at or above the alert threshold (${riskPct(s.alert_threshold)}) in some month; ${intFmt(s.cluster_pairs)} pairs of them played each other. Spark joined them into connected groups in ${s.cluster_rounds} rounds of label propagation. In these clusters, <b>${intFmt(s.cluster_leads)}</b> high-risk accounts Lichess has not banned are the leads to review: <span class="badge serious">high risk, not banned</span>.</p>
+      <div class="row wrap" style="gap:20px;align-items:flex-start">
+        <div style="flex:1 1 420px;max-height:560px;overflow:auto"><table class="t small" id="g-clusters"><thead><tr><th>Cluster</th><th class="num">Accounts</th><th class="num">Banned</th><th class="num">Leads</th><th class="num">Games</th><th>Accounts (leads first)</th></tr></thead><tbody>
+          ${d.clusters.map((c) => `<tr class="click${c._id === pick ? " on" : ""}" data-c="${esc(c._id)}"><td><b>${esc(c._id)}</b><br><span class="muted">${esc((c.speeds || []).join(", "))}</span></td><td class="num">${c.size}</td><td class="num">${c.banned}</td><td class="num">${c.leads}</td><td class="num">${c.games}</td>
+            <td>${c.members.map((m) => `<span class="chip${m.lead ? " lead" : ""}">${esc(m.player)}</span>`).join("")}${c.size > c.members.length ? `<span class="muted">+${c.size - c.members.length} more</span>` : ""}</td></tr>`).join("")}
+        </tbody></table></div>
+        <div style="flex:2 1 520px" id="g-cluster"></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h2>Possible rating farming</h2>
+      <p class="small">Series of ${s.rules.farm_min_games}+ decided games in which one side took at least ${pct(s.rules.farm_min_share)} of the points, and the loser was banned or closed, an account at most ${s.rules.farm_new_days} days old at the first game, or lost games that were mostly over within ${s.rules.short_plies / 2} moves. Strongest evidence first.</p>
+      ${d.farming.length ? `<div style="max-height:520px;overflow:auto"><table class="t small"><thead><tr><th>Winner</th><th>Loser</th><th class="num">Games</th><th class="num">Winner's points</th><th>Evidence</th><th class="num">Rating gap</th><th class="num">Winner's rating change</th><th class="num">When (UTC)</th></tr></thead><tbody>
+        ${d.farming.map((f) => `<tr><td><a href="#/player/${encodeURIComponent(f.winner)}">${esc(f.winner)}</a><br>${statusBadge(f.winner_status)}</td><td><a href="#/player/${encodeURIComponent(f.loser)}">${esc(f.loser)}</a><br>${statusBadge(f.loser_status)}</td>
+          <td class="num">${f.games}</td><td class="num">${fmt(f.winner_pts, 1).replace(".0", "")} / ${f.results}</td><td>${f.evidence.map((k) => `<span class="chip">${esc(EVIDENCE_TXT[k] || k)}</span>`).join("")}${f.loser_age_days != null && f.loser_age_days <= s.rules.farm_new_days ? `<span class="muted"> (${Math.max(0, Math.round(f.loser_age_days))} days)</span>` : ""}</td>
+          <td class="num">${f.rating_gap != null ? signed(Math.round(f.rating_gap)) : "–"}</td><td class="num">${f.winner_gain != null ? signed(Math.round(f.winner_gain)) : "–"}</td>
+          <td class="num">${esc(gameSpan(f.first_ts, f.last_ts))}${(f.game_ids || []).length ? ` <a href="https://lichess.org/${encodeURIComponent(f.game_ids[0])}" target="_blank" rel="noopener" title="their latest game, on Lichess">↗</a>` : ""}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty">None found.</div>`}
+    </div>`;
+  rateBars($("#g-rates"), rows);
+  async function show(id) {
+    const box = $("#g-cluster");
+    if (!id) { box.innerHTML = ""; return; }
+    $$("#g-clusters tr[data-c]").forEach((tr) => tr.classList.toggle("on", tr.dataset.c === id));
+    box.innerHTML = `<p class="muted small">Loading ${esc(id)}…</p>`;
+    let c;
+    try { c = await api(`/api/graph/cluster/${encodeURIComponent(id)}`); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    box.innerHTML = `<div class="chart-title" style="margin-top:0"><b>Cluster ${esc(c._id)}: ${c.size} accounts, ${c.games} games between them</b>
+      <div class="legend"><span><i class="dot" style="background:var(--critical)"></i>banned by Lichess</span><span><i class="dot" style="background:var(--serious)"></i>high risk, not banned</span><span>thicker line: more games together</span></div></div>
+      <div class="chart" id="g-net"></div><p class="muted small chart-note" id="g-net-note"></p>
+      <details class="tbl"><summary>All ${c.size} accounts</summary><table class="t small"><thead><tr><th>Account</th><th>Status now</th><th class="num">Games in the cluster</th><th class="num">Opponents in it</th><th class="num">Highest risk in a month</th></tr></thead><tbody>
+        ${c.members.map((m) => `<tr><td><a href="#/player/${encodeURIComponent(m.player)}">${esc(m.player)}</a></td><td>${m.lead ? '<span class="badge serious">high risk, not banned</span>' : statusBadge(m.status)}</td><td class="num">${m.games}</td><td class="num">${m.opponents}</td><td class="num">${m.risk != null ? riskPct(m.risk) : "–"}</td></tr>`).join("")}
+      </tbody></table></details>`;
+    $("#g-net-note").textContent = clusterChart($("#g-net"), c) + " Hover an account for details, click to open it.";
+  }
+  $$("#g-clusters tr[data-c]").forEach((tr) => tr.addEventListener("click", () => show(tr.dataset.c)));
+  show(pick);
 }
 
 // ------------------------------------------------------------------ charts over plies
@@ -1713,10 +2111,12 @@ async function investigateView(view, name) {
       </div>
       ${(d.speeds || []).map((sp) => `
       <div class="card" style="margin-top:12px">
-        <div class="why-head"><h2>${esc(sp.speed)}</h2><span class="big">${(sp.risk_score * 100).toFixed(0)}%</span>
+        <div class="why-head"><h2>${esc(sp.speed)}</h2><span class="big">${riskPct(sp.risk_score)}</span>
           ${sp.above ? `<span class="badge critical">⚠ above the alert threshold (${(d.threshold * 100).toFixed(0)}%)</span>` : `<span class="badge">below the alert threshold (${(d.threshold * 100).toFixed(0)}%)</span>`}
           <span class="muted">${sp.n_games} games (${sp.n_eval_games} with evals) · rating band ${sp.band ?? "?"}</span></div>
         <div>${(sp.reasons || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("") || '<span class="muted small">no single feature stands out</span>'}</div>
+        ${sp.explain ? whyBlock(sp.explain, d.threshold, `inv-${sp.speed}`) : ""}
+        <h3>Compared with players of the same rating and time control</h3>
         <table class="t feat" style="margin-top:8px;max-width:620px"><tbody>${Object.keys(ZFEATS).filter((k) => sp.z && sp.z[k] != null).sort((a, b) => sp.z[b] * ZDIR[b] - sp.z[a] * ZDIR[a])
           .map((k) => `<tr><td>${ZFEATS[k]}</td><td class="zcell">${zBar(sp.z[k] * ZDIR[k])}</td></tr>`).join("")}</tbody></table>
         ${Z_LEGEND}
@@ -1736,6 +2136,7 @@ async function investigateView(view, name) {
         </tbody></table></div>
       <p class="muted small">Engine match = the move was Stockfish's top choice at ${"10k"} nodes (after the first 5 moves each). ◆ = best moves in hard positions. Click a game to replay it, see why, or play "find the move".</p>`;
     $$("tr[data-g]", $("#inv-body")).forEach((tr) => tr.addEventListener("click", () => { location.hash = `#/game/${tr.dataset.g}?side=${tr.dataset.s}`; }));
+    (d.speeds || []).forEach((sp) => { const el = $(`[data-why="inv-${sp.speed}"]`, $("#inv-body")); if (el) whyChart(el, sp.explain, d.threshold); });
   }
 }
 

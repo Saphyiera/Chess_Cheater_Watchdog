@@ -1,7 +1,8 @@
 """J7 review export: the batch side of the review web app (ui/).
 
 For the top-risk players of a month (scored exactly as J6 does) it writes to MongoDB:
-  * review_queue     : one entry per player x time control: risk, reasons, Lichess label, their games
+  * review_queue     : one entry per player x time control: risk, reasons, how the model got to the risk
+                       (models.explain), Lichess label, their games
   * review_games     : each listed game, replayed (FEN per move), tagged, with features vs peers
   * review_baselines : game-level peer mean/std per time control x rating band (the live game page uses it too)
   * review_think_curves : how long players not flagged by Lichess think as positions get sharper, per
@@ -74,10 +75,11 @@ def main():
     from pyspark.sql import functions as fn
 
     labels = storage.load_labels_pandas()
-    version, df = score_month(spark, args.month, labels)
+    version, model, df = score_month(spark, args.month, labels)
     queue = (df[df["risk_score"].notna()].sort_values("risk_score", ascending=False)
              .head(args.top).reset_index(drop=True))
     queue["rank"] = np.arange(1, len(queue) + 1)
+    queue["explain"] = M.explain(model, queue)
     print(f"{version}: {len(queue)} players in the queue (risk {queue['risk_score'].min():.3f} and up)")
 
     gf_all = spark.read.parquet(lake_path("game_features")).where(fn.col("month") == args.month)
@@ -140,7 +142,7 @@ def main():
                "label": label, "disabled": bool(r.get("disabled")) if pd.notna(r.get("disabled")) else None,
                "n_games": r["n_games"], "n_eval_games": r["n_eval_games"], "acc_mean": r["acc_mean"],
                "pct_best": r.get("pct_best"), "think_cv": r.get("think_cv"),
-               "z": {k: r.get(f"z_{k}") for k in F.SUSPICION_DIRECTION},
+               "z": {k: r.get(f"z_{k}") for k in F.SUSPICION_DIRECTION}, "explain": r["explain"],
                "games": gl, "model_version": version, "exported_at": now}
         doc = _clean(doc)
         doc["z"] = _clean(doc["z"])

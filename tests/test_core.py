@@ -134,6 +134,49 @@ def test_models_learn_a_signal():
     assert M.evaluate(y, M.GBTModel().fit(df, y).predict(df))["pr_auc"] > 0.5
 
 
+def test_explain_adds_up_to_the_score():
+    rng = np.random.default_rng(2)
+    n = 800
+    df = pd.DataFrame({c: rng.normal(size=n) for c in F.MODEL_FEATURES})
+    y = (rng.random(n) < 0.08).astype(int)
+    df.loc[y == 1, "acc_mean"] += 2.5
+    df.loc[y == 1, "z_think_cv"] -= 2.5
+    df.loc[:4, "account_age_days"] = math.nan
+    model = M.GBTModel(n_estimators=60).fit(df, y)
+    rows = df.iloc[:40].reset_index(drop=True)
+    out = M.explain(model, rows, k=8)
+    scores = model.predict(rows)
+    for ex, score in zip(out, scores, strict=True):
+        bars = ex["bars"]
+        assert ex["score"] == pytest.approx(score, abs=1e-5)
+        assert bars[0]["from"] == ex["start"] and bars[-1]["to"] == ex["score"]
+        assert all(a["to"] == b["from"] for a, b in zip(bars, bars[1:], strict=False))   # one running score
+        signals = [b["key"] for b in bars]
+        assert len(bars) == 9 and signals[-1] == "other" and bars[-1]["label"].endswith("other signals")
+        assert not any(s.startswith("z_") or s in ("band", "n_eval_games") for s in signals)
+        sizes = [abs(b["logodds"]) for b in bars[:-1]]
+        assert sizes == sorted(sizes, reverse=True)
+        assert ex["start"] == pytest.approx(out[0]["start"])                  # the same start for everyone
+    # the planted signals come out on top for a flagged row
+    top = M.explain(model, df[y == 1].head(1))[0]["bars"][:3]
+    assert {"acc_mean", "think_cv"} & {b["key"] for b in top}
+    assert M.explain(M.ZScoreModel(), rows) == [None] * len(rows)
+    assert M.explain(model, rows.iloc[:0]) == []
+
+
+def test_signal_values_read_naturally():
+    row = {"pct_best": 0.482, "z_pct_best": 2.14, "account_age_days": 12.0, "n_games": 9, "n_eval_games": 6,
+           "think_cv": 0.41, "z_think_cv": -2.3, "rating_change": -14.0, "think_mean": math.nan}
+    assert M.signal_value("pct_best", row) == "48% (+2.1σ)"
+    assert M.signal_value("account_age_days", row) == "12 days"
+    assert M.signal_value("account_age_days", {"account_age_days": 1000.0}) == "2.7 years"
+    assert M.signal_value("account_age_days", {}) == "unknown"
+    assert M.signal_value("n_games", row) == "9 (6 with evals)"
+    assert M.signal_value("think_cv", row) == "0.41 (-2.3σ)"
+    assert M.signal_value("rating_change", row) == "-14"
+    assert M.signal_value("think_mean", row) == "no data"
+
+
 def test_top_reasons():
     row = {f"z_{k}": 0.0 for k in F.SUSPICION_DIRECTION} | {"z_acc_mean": 3.2, "z_think_cv": -2.5}
     reasons = M.top_reasons(row)

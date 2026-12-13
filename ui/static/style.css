@@ -334,3 +334,9 @@ details.tbl summary { cursor: pointer; color: var(--accent); margin-top: 14px; }
 .ps-btns button { padding: 0 7px; }
 .ps-alert, .ps-score { flex-basis: 100%; }
 #pieceset { padding: 3px 6px; }
+
+/* opponent graph */
+.legend i.hollow { background: transparent; border: 1.5px solid var(--text-secondary); box-sizing: border-box; }
+.legend i.hollow.dashed { border-style: dashed; }
+table.t tr.on td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chip.lead { box-shadow: inset 0 0 0 1.5px var(--serious); }

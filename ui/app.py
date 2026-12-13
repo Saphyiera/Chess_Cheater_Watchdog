@@ -28,6 +28,7 @@ from pydantic import BaseModel
 
 from common import chessmath as cm
 from common import config, engine, storage
+from common import graph as GR
 from common import review as R
 from common import sessions as S
 from ui.investigate import Investigator
@@ -148,8 +149,8 @@ def summary():
     d = db()
     months = sorted(d.review_queue.distinct("month"), reverse=True)
     since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_WINDOW_S)
-    live = d.live_games.count_documents({"updated_at": {"$gte": since}, "ended": {"$ne": True}})
-    alerts = d.live_games.count_documents({"updated_at": {"$gte": since}, "alerted.0": {"$exists": True}})
+    live = d[config.C_LIVE_GAMES].count_documents({"updated_at": {"$gte": since}, "ended": {"$ne": True}})
+    alerts = d[config.C_LIVE_GAMES].count_documents({"updated_at": {"$gte": since}, "alerted.0": {"$exists": True}})
     counts = {r["_id"]: r["n"] for r in d.reviews.aggregate([{"$group": {"_id": "$decision", "n": {"$sum": 1}}}])}
     return {"months": months, "queue": d.review_queue.count_documents({"month": months[0]}) if months else 0,
             "decisions": counts, "live_games": live, "live_alerts": alerts, "kafka": TAIL.ok,
@@ -167,7 +168,7 @@ def queue(month: str | None = None, speed: str | None = None, status: str = "all
         filt["speed"] = speed
     if q:
         filt["player"] = {"$regex": re.escape(q.lower())}
-    rows = list(d.review_queue.find(filt, {"z": 0}).sort("rank", 1))
+    rows = list(d.review_queue.find(filt, {"z": 0, "explain": 0}).sort("rank", 1))
     dec = decisions_for(list({r["player"] for r in rows}))
     out = []
     for r in rows:
@@ -189,10 +190,12 @@ def player(name: str):
     profiles = list(d.player_profiles.find({"player": name}, {"_id": 0}))
     label = d.labels.find_one({"_id": name}) or {}
     since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_WINDOW_S)
-    live = list(d.live_games.find({"$or": [{"white": name}, {"black": name}], "updated_at": {"$gte": since}},
-                                  {"moves": 0, "risk_hist": 0}).sort("updated_at", -1))
-    sessions = [_session_row(s) for s in d.live_players.find({"player": name}, SESSION_PROJ).sort("last_ts", -1)]
-    if not entries and not profiles and not live and not sessions:
+    live = list(d[config.C_LIVE_GAMES].find({"$or": [{"white": name}, {"black": name}], "updated_at": {"$gte": since}},
+                                            {"moves": 0, "risk_hist": 0}).sort("updated_at", -1))
+    sessions = [_session_row(s) for s in
+                d[config.C_LIVE_PLAYERS].find({"player": name}, SESSION_PROJ).sort("last_ts", -1)]
+    opponents = player_opponents(d, name)
+    if not entries and not profiles and not live and not sessions and not opponents:
         raise HTTPException(404, "player not in the review data")
     review = d.reviews.find_one({"player": name}) or {}
     curves = think_curves()
@@ -200,9 +203,35 @@ def player(name: str):
         e["think_curve"] = R.think_curve_for(curves, e.get("speed"), e.get("band"))
         e["think_points"] = think_points(d, e.get("games", []))
     return {"player": name, "entries": entries, "profiles": profiles, "difficulty_edges": R.DIFFICULTY_EDGES,
+            "alert_threshold": config.alert_threshold(),
             "label": {k: _iso(label.get(k)) for k in ("tos_violation", "disabled", "created_at", "checked_at")},
             "review": {k: _iso(review.get(k)) for k in ("decision", "note", "decided_at", "history")},
-            "live": [_live_row(g) for g in live], "sessions": sessions, "session_rules": SESSION_RULES}
+            "live": [_live_row(g) for g in live], "sessions": sessions, "session_rules": SESSION_RULES,
+            "opponents": opponents}
+
+
+def _status(label: dict | None) -> str:
+    if not label:
+        return "unknown"
+    return "flagged" if label.get("tos_violation") else "closed" if label.get("disabled") else "open"
+
+
+def player_opponents(d, name: str) -> dict | None:
+    """The player's opponents in the lake's games (J8), with each opponent's Lichess status now."""
+    pairs = list(d.opponent_pairs.find({"$or": [{"a": name}, {"b": name}]}, {"_id": 0}))
+    if not pairs:
+        return None
+    opps = [p["b"] if p["a"] == name else p["a"] for p in pairs]
+    status_of = {lab["_id"]: _status(lab) for lab in d.labels.find({"_id": {"$in": opps}},
+                                                                    {"tos_violation": 1, "disabled": 1})}
+    out = GR.opponents(name, pairs, status_of)
+    out["cluster"] = d.graph_clusters.find_one({"members.player": name},
+                                               {"size": 1, "banned": 1, "leads": 1, "games": 1})
+    out["farming"] = list(d.graph_farming.find({"$or": [{"winner": name}, {"loser": name}]}))
+    summary = d.graph_summary.find_one({"_id": "latest"}, {"months": 1, "windows": 1, "built_at": 1}) or {}
+    for k in ("months", "windows", "built_at"):
+        out[k] = summary.get(k)
+    return out
 
 
 class Decision(BaseModel):
@@ -237,7 +266,8 @@ def game(game_id: str):
     players = [p for p in (view["sides"]["w"].get("player"), view["sides"]["b"].get("player")) if p]
     speed = view["meta"].get("speed")
     view["queue"] = {}
-    for e in db().review_queue.find({"player": {"$in": players}, "speed": speed}, {"games": 0}).sort("month", -1):
+    for e in db().review_queue.find({"player": {"$in": players}, "speed": speed},
+                                    {"games": 0, "explain": 0}).sort("month", -1):
         view["queue"].setdefault(e["player"], e)
     for p in players:
         if p in view["queue"]:
@@ -258,7 +288,7 @@ def game(game_id: str):
 
 
 def live_view(game_id: str) -> dict | None:
-    doc = db().live_games.find_one({"_id": game_id})
+    doc = db()[config.C_LIVE_GAMES].find_one({"_id": game_id})
     tail = TAIL.snapshot(game_id)
     if doc is None and tail is None:
         return None
@@ -296,7 +326,7 @@ def live_view(game_id: str) -> dict | None:
     # each player's live session that includes this game (the streaming job's per-player state)
     view["sessions"] = {}
     for s, who in (("w", meta.get("white")), ("b", meta.get("black"))):
-        ses = db().live_players.find_one({"player": who, "games.game_id": game_id}, SESSION_PROJ,
+        ses = db()[config.C_LIVE_PLAYERS].find_one({"player": who, "games.game_id": game_id}, SESSION_PROJ,
                                          sort=[("last_ts", -1)]) if who else None
         view["sessions"][s] = _session_row(ses) if ses else None
     view["session_rules"] = SESSION_RULES
@@ -333,7 +363,7 @@ def _live_row(g: dict, t: dict | None = None) -> dict:
 @app.get("/api/live/games")
 def live_games(hours: float = 3.0):
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    docs = {g["_id"]: g for g in db().live_games.find({"updated_at": {"$gte": since}},
+    docs = {g["_id"]: g for g in db()[config.C_LIVE_GAMES].find({"updated_at": {"$gte": since}},
                                                        {"moves": {"$slice": -1}, "risk_hist": 0})}
     tails = {t["game_id"]: t for t in TAIL.summaries() if t["last_ts"] >= time.time() - hours * 3600}
     rows = [_live_row(docs.get(gid, {"_id": gid}), tails.get(gid)) for gid in set(docs) | set(tails)]
@@ -365,10 +395,36 @@ def live_players(hours: float = 3.0, limit: int = 100):
     when its last move is recent: closing an old session (as after a restart of the stream) updates it
     without bringing it back."""
     since = datetime.now(timezone.utc).timestamp() - hours * 3600
-    rows = [_session_row(s) for s in db().live_players.find({"last_ts": {"$gte": since}}, SESSION_PROJ)]
+    rows = [_session_row(s) for s in db()[config.C_LIVE_PLAYERS].find({"last_ts": {"$gte": since}}, SESSION_PROJ)]
     rows.sort(key=lambda r: (not r["alerted"], not r["enough"], r["n_games"] < 2, r["closed"], -(r["risk"] or 0)))
     return {"rows": rows[:limit], "n": len(rows), "multi": sum(r["n_games"] >= 2 for r in rows),
             "rules": SESSION_RULES}
+
+
+# ---------------------------------------------------------------- opponent graph (J8)
+
+CLUSTER_PREVIEW = 14     # members listed per cluster on the overview (leads first)
+
+
+@app.get("/api/graph")
+def graph_overview():
+    """J8's summary, its clusters (the first members of each, leads first) and the farming series."""
+    d = db()
+    summary = d.graph_summary.find_one({"_id": "latest"})
+    if not summary:
+        raise HTTPException(404, "no opponent graph yet: run J8 (make graph)")
+    clusters = list(d.graph_clusters.find({}, {"edges": 0, "members": {"$slice": CLUSTER_PREVIEW}})
+                    .sort([("size", -1), ("games", -1)]))
+    farming = sorted(d.graph_farming.find(), key=lambda f: (-len(f["evidence"]), -f["games"], f["_id"]))
+    return {"summary": summary, "clusters": clusters, "farming": farming}
+
+
+@app.get("/api/graph/cluster/{cluster_id}")
+def graph_cluster(cluster_id: str):
+    doc = db().graph_clusters.find_one({"_id": cluster_id})
+    if not doc:
+        raise HTTPException(404, "no such cluster: a rerun of J8 renumbers them")
+    return doc
 
 
 def live_clock(moves: list[dict], base_s, ended: bool) -> dict:
@@ -415,7 +471,7 @@ BOARD_FIELDS = ["white", "black", "white_elo", "black_elo", "speed", "source", "
 
 
 def board_state(ids: list[str]) -> dict[str, dict]:
-    docs = {g["_id"]: g for g in db().live_games.find({"_id": {"$in": ids}}, dict.fromkeys(BOARD_FIELDS, 1))}
+    docs = {g["_id"]: g for g in db()[config.C_LIVE_GAMES].find({"_id": {"$in": ids}}, dict.fromkeys(BOARD_FIELDS, 1))}
     for d in docs.values():
         d["moves"] = sorted(d.get("moves", []), key=lambda m: m.get("ply") or 0)
     out = {}

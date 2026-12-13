@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Latency from a move to its game&#x27;s new score, by number of live games</title><desc id="d">Before: 10 games 13.0 s, 25 games 14.8 s, 50 games 19.8 s, 100 games 33.2 s, 200 games 55.5 s, 400 games 126.5 s; After: 10 games 8.0 s, 25 games 8.5 s, 50 games 7.8 s, 100 games 7.8 s, 200 games 7.5 s, 400 games 7.5 s, 800 games 8.5 s, 1600 games 20.2 s; After, state on a volume: 10 games 6.8 s, 25 games 7.2 s, 50 games 7.0 s, 100 games 6.8 s, 200 games 6.5 s, 400 games 6.0 s, 800 games 7.0 s, 1600 games 17.5 s</desc>
+<rect width="720" height="420" rx="8" fill="#191919"/>
+<circle cx="69" cy="22" r="4.5" fill="#338ced"/>
+<text x="79" y="26" font-size="12.5" fill="#efefef">Before</text>
+<rect x="141.0" y="18" width="8" height="8" fill="#e76624"/>
+<text x="155.0" y="26" font-size="12.5" fill="#efefef">After</text>
+<path d="M214.0 17 L219.0 22 L214.0 27 L209.0 22 Z" fill="#00a888"/>
+<text x="224.0" y="26" font-size="12.5" fill="#efefef">After, state on a volume</text>
+<text x="8.0" y="48.0" font-size="12" fill="#9c9c9c">latency, p95 (log scale)</text>
+<line x1="64.0" y1="368.0" x2="498.0" y2="368.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="372.0" font-size="12" fill="#9c9c9c" text-anchor="end">5 s</text>
+<line x1="64.0" y1="310.9" x2="498.0" y2="310.9" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="314.9" font-size="12" fill="#9c9c9c" text-anchor="end">10 s</text>
+<line x1="64.0" y1="253.8" x2="498.0" y2="253.8" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="257.8" font-size="12" fill="#9c9c9c" text-anchor="end">20 s</text>
+<line x1="64.0" y1="178.2" x2="498.0" y2="178.2" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="182.2" font-size="12" fill="#9c9c9c" text-anchor="end">50 s</text>
+<line x1="64.0" y1="121.1" x2="498.0" y2="121.1" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="125.1" font-size="12" fill="#9c9c9c" text-anchor="end">100 s</text>
+<line x1="64.0" y1="64.0" x2="498.0" y2="64.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="56.0" y="68.0" font-size="12" fill="#9c9c9c" text-anchor="end">200 s</text>
+<line x1="64.0" y1="368.0" x2="498.0" y2="368.0" stroke="#4a4a4a" stroke-width="1"/>
+<line x1="64.0" y1="368.0" x2="64.0" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="64.0" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">10</text>
+<line x1="142.4" y1="368.0" x2="142.4" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="142.4" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">25</text>
+<line x1="201.6" y1="368.0" x2="201.6" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="201.6" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">50</text>
+<line x1="260.9" y1="368.0" x2="260.9" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="260.9" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">100</text>
+<line x1="320.2" y1="368.0" x2="320.2" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="320.2" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">200</text>
+<line x1="379.5" y1="368.0" x2="379.5" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="379.5" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">400</text>
+<line x1="438.7" y1="368.0" x2="438.7" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="438.7" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">800</text>
+<line x1="498.0" y1="368.0" x2="498.0" y2="372.0" stroke="#4a4a4a" stroke-width="1"/>
+<text x="498.0" y="387.0" font-size="12" fill="#9c9c9c" text-anchor="middle">1,600</text>
+<text x="281.0" y="410.0" font-size="12" fill="#9c9c9c" text-anchor="middle">games played at once, at real speed (log scale)</text>
+<line x1="64" y1="368.0" x2="498" y2="368.0" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="68.0" y="362.0" font-size="12" fill="#9c9c9c">a micro-batch starts every 5 s</text>
+<polyline points="64.0,289.3 142.4,278.8 201.6,254.8 260.9,211.9 320.2,169.6 379.5,101.7" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="64.0,329.3 142.4,324.3 201.6,331.9 260.9,331.9 320.2,334.6 379.5,334.6 438.7,324.3 498.0,252.7" fill="none" stroke="#e76624" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="64.0,343.3 142.4,337.4 201.6,340.3 260.9,343.3 320.2,346.4 379.5,353.0 438.7,340.3 498.0,264.8" fill="none" stroke="#00a888" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="64.0" cy="289.3" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 10 games, p95 13.0 s</title></circle>
+<circle cx="142.4" cy="278.8" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 25 games, p95 14.8 s</title></circle>
+<circle cx="201.6" cy="254.8" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 50 games, p95 19.8 s</title></circle>
+<circle cx="260.9" cy="211.9" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 100 games, p95 33.2 s</title></circle>
+<circle cx="320.2" cy="169.6" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 200 games, p95 55.5 s</title></circle>
+<circle cx="379.5" cy="101.7" r="5" fill="#338ced" stroke="#191919" stroke-width="2"><title>Before: 400 games, p95 126.5 s</title></circle>
+<rect x="59.5" y="324.8" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 10 games, p95 8.0 s</title></rect>
+<rect x="137.9" y="319.8" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 25 games, p95 8.5 s</title></rect>
+<rect x="197.1" y="327.4" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 50 games, p95 7.8 s</title></rect>
+<rect x="256.4" y="327.4" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 100 games, p95 7.8 s</title></rect>
+<rect x="315.7" y="330.1" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 200 games, p95 7.5 s</title></rect>
+<rect x="375.0" y="330.1" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 400 games, p95 7.5 s</title></rect>
+<rect x="434.2" y="319.8" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 800 games, p95 8.5 s</title></rect>
+<rect x="493.5" y="248.2" width="9" height="9" fill="#e76624" stroke="#191919" stroke-width="2"><title>After: 1600 games, p95 20.2 s</title></rect>
+<path d="M64.0 337.3 L70.0 343.3 L64.0 349.3 L58.0 343.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 10 games, p95 6.8 s</title></path>
+<path d="M142.4 331.4 L148.4 337.4 L142.4 343.4 L136.4 337.4 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 25 games, p95 7.2 s</title></path>
+<path d="M201.6 334.3 L207.6 340.3 L201.6 346.3 L195.6 340.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 50 games, p95 7.0 s</title></path>
+<path d="M260.9 337.3 L266.9 343.3 L260.9 349.3 L254.9 343.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 100 games, p95 6.8 s</title></path>
+<path d="M320.2 340.4 L326.2 346.4 L320.2 352.4 L314.2 346.4 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 200 games, p95 6.5 s</title></path>
+<path d="M379.5 347.0 L385.5 353.0 L379.5 359.0 L373.5 353.0 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 400 games, p95 6.0 s</title></path>
+<path d="M438.7 334.3 L444.7 340.3 L438.7 346.3 L432.7 340.3 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 800 games, p95 7.0 s</title></path>
+<path d="M498.0 258.8 L504.0 264.8 L498.0 270.8 L492.0 264.8 Z" fill="#00a888" stroke="#191919" stroke-width="2"><title>After, state on a volume: 1600 games, p95 17.5 s</title></path>
+<line x1="386.5" y1="101.7" x2="509.0" y2="101.7" stroke="#9c9c9c" stroke-width="1"/>
+<text x="512.0" y="105.7" font-size="12.5" fill="#efefef">Before <tspan font-weight="600">127 s</tspan></text>
+<line x1="505.0" y1="252.7" x2="509.0" y2="252.7" stroke="#9c9c9c" stroke-width="1"/>
+<text x="512.0" y="256.7" font-size="12.5" fill="#efefef">After <tspan font-weight="600">20 s</tspan></text>
+<line x1="505.0" y1="264.8" x2="509.0" y2="268.7" stroke="#9c9c9c" stroke-width="1"/>
+<text x="512.0" y="272.7" font-size="12.5" fill="#efefef">After, state on a volume <tspan font-weight="600">18 s</tspan></text>
+</svg>

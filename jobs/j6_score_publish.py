@@ -52,7 +52,7 @@ def main():
 
     spark = get_spark("j6_score_publish")
     labels = storage.load_labels_pandas()
-    version, df = score_month(spark, args.month, labels, args.min_eval_games)
+    version, _, df = score_month(spark, args.month, labels, args.min_eval_games)
     scorable = df["risk_score"].notna()
     print(f"{version}: scored {int(scorable.sum())} of {len(df)} player rows, "
           f"{int(df['flagged'].sum())} above {config.alert_threshold()}")
@@ -90,10 +90,12 @@ def main():
     spark.stop()
 
 
-def score_month(spark, month: str, labels: pd.DataFrame, min_eval_games: int = 1) -> tuple[str, pd.DataFrame]:
+def score_month(spark, month: str, labels: pd.DataFrame,
+                min_eval_games: int = 1) -> tuple[str, M.BaseModel, pd.DataFrame]:
     """Score every player x time control of one month with the current model (also used by J7).
 
-    Rows with fewer than min_eval_games evaluated games keep risk_score = NaN.
+    Returns the model version, the model and the scored rows. Rows with fewer than min_eval_games
+    evaluated games keep risk_score = NaN.
     """
     from pyspark.sql import functions as fn
 
@@ -107,7 +109,7 @@ def score_month(spark, month: str, labels: pd.DataFrame, min_eval_games: int = 1
     df["zscore"] = F.z_suspicion(df)
     df["flagged"] = df["risk_score"] >= config.alert_threshold()
     df["player_hash"] = df["player"].map(storage.player_hash)
-    return version, df
+    return version, model, df
 
 
 def build_stats(spark, df: pd.DataFrame, labels: pd.DataFrame, month: str) -> list[dict]:
@@ -160,9 +162,9 @@ def publish_mongo(df: pd.DataFrame, now: str) -> None:
     storage.ensure_mongo_indexes(db)
     can_play = df[(df["label"] != 1) & (df["disabled"] != True)]  # noqa: E712 - NaN-safe comparison
     top = can_play.sort_values("risk_score", ascending=False).drop_duplicates("player").head(config.WATCHLIST_SIZE)
-    db.watchlist.delete_many({})
+    db[config.C_WATCHLIST].delete_many({})
     if len(top):
-        db.watchlist.insert_many([_clean({"_id": r["player"], "score": r["risk_score"], "speed": r["speed"],
+        db[config.C_WATCHLIST].insert_many([_clean({"_id": r["player"], "score": r["risk_score"], "speed": r["speed"],
                                           "reasons": M.top_reasons(r), "updated_at": now})
                                   for r in top.to_dict("records")])
     keep = ["player", "speed", "band", *F.PLAYER_FEATURE_COLS, "account_age_days"]

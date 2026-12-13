@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 268" width="720" height="268" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title id="t">Where a micro-batch of the game query spends its time, 400 games at once</title><desc id="d">Before: Parquet archive 2.34 s, Spark: read the batch, checkpoint 0.95 s, MongoDB reads and writes 3.67 s, Features and model 48.61 s, Elasticsearch and Kafka 10.92 s; After: Parquet archive 1.01 s, Spark: read the batch, checkpoint 1.01 s, MongoDB reads and writes 0.42 s, Features and model 0.10 s, Elasticsearch and Kafka 0.04 s; After, state on a volume: Parquet archive 0.17 s, Spark: read the batch, checkpoint 0.58 s, MongoDB reads and writes 0.40 s, Features and model 0.10 s, Elasticsearch and Kafka 0.03 s</desc>
+<rect width="720" height="268" rx="8" fill="#191919"/>
+<rect x="64" y="16" width="11" height="11" rx="2" fill="#d28e05"/>
+<text x="80" y="26" font-size="12.5" fill="#efefef">Parquet archive</text>
+<rect x="193.5" y="16" width="11" height="11" rx="2" fill="#e24d8b"/>
+<text x="209.5" y="26" font-size="12.5" fill="#efefef">Spark: read the batch, checkpoint</text>
+<rect x="447.20000000000005" y="16" width="11" height="11" rx="2" fill="#0aac23"/>
+<text x="463.20000000000005" y="26" font-size="12.5" fill="#efefef">MongoDB reads and writes</text>
+<rect x="64" y="36" width="11" height="11" rx="2" fill="#9887ef"/>
+<text x="80" y="46" font-size="12.5" fill="#efefef">Features and model</text>
+<rect x="214.2" y="36" width="11" height="11" rx="2" fill="#eb6263"/>
+<text x="230.2" y="46" font-size="12.5" fill="#efefef">Elasticsearch and Kafka</text>
+<line x1="187.0" y1="76.0" x2="187.0" y2="222.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="187.0" y="240.0" font-size="12" fill="#9c9c9c" text-anchor="middle">0 s</text>
+<line x1="302.8" y1="76.0" x2="302.8" y2="222.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="302.8" y="240.0" font-size="12" fill="#9c9c9c" text-anchor="middle">20 s</text>
+<line x1="418.5" y1="76.0" x2="418.5" y2="222.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="418.5" y="240.0" font-size="12" fill="#9c9c9c" text-anchor="middle">40 s</text>
+<line x1="534.2" y1="76.0" x2="534.2" y2="222.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="534.2" y="240.0" font-size="12" fill="#9c9c9c" text-anchor="middle">60 s</text>
+<line x1="650.0" y1="76.0" x2="650.0" y2="222.0" stroke="#2a2a2a" stroke-width="1"/>
+<text x="650.0" y="240.0" font-size="12" fill="#9c9c9c" text-anchor="middle">80 s</text>
+<text x="418.5" y="258.0" font-size="12" fill="#9c9c9c" text-anchor="middle">seconds per micro-batch (mean)</text>
+<text x="175.0" y="111.0" font-size="12.5" fill="#efefef" text-anchor="end">Before</text>
+<rect x="187.0" y="94" width="11.6" height="26" rx="2" fill="#d28e05"><title>Before: Parquet archive 2.34 s</title></rect>
+<rect x="200.6" y="94" width="3.5" height="26" rx="2" fill="#e24d8b"><title>Before: Spark: read the batch, checkpoint 0.95 s</title></rect>
+<rect x="206.1" y="94" width="19.2" height="26" rx="2" fill="#0aac23"><title>Before: MongoDB reads and writes 3.67 s</title></rect>
+<rect x="227.3" y="94" width="279.3" height="26" rx="2" fill="#9887ef"><title>Before: Features and model 48.61 s</title></rect>
+<rect x="508.6" y="94" width="61.2" height="26" rx="2" fill="#eb6263"><title>Before: Elasticsearch and Kafka 10.92 s</title></rect>
+<text x="579.9" y="111.0" font-size="12.5" fill="#efefef"><tspan font-weight="600">66.5 s</tspan></text>
+<text x="175.0" y="157.0" font-size="12.5" fill="#efefef" text-anchor="end">After</text>
+<rect x="187.0" y="140" width="3.9" height="26" rx="2" fill="#d28e05"><title>After: Parquet archive 1.01 s</title></rect>
+<rect x="192.9" y="140" width="3.9" height="26" rx="2" fill="#e24d8b"><title>After: Spark: read the batch, checkpoint 1.01 s</title></rect>
+<rect x="198.7" y="140" width="0.8" height="26" rx="2" fill="#0aac23"><title>After: MongoDB reads and writes 0.42 s</title></rect>
+<rect x="201.2" y="140" width="0.8" height="26" rx="2" fill="#9887ef"><title>After: Features and model 0.10 s</title></rect>
+<text x="209.7" y="157.0" font-size="12.5" fill="#efefef"><tspan font-weight="600">2.6 s</tspan></text>
+<text x="175.0" y="203.0" font-size="12.5" fill="#efefef" text-anchor="end">After, state on a volume</text>
+<rect x="187.0" y="186" width="0.8" height="26" rx="2" fill="#d28e05"><title>After, state on a volume: Parquet archive 0.17 s</title></rect>
+<rect x="188.0" y="186" width="1.4" height="26" rx="2" fill="#e24d8b"><title>After, state on a volume: Spark: read the batch, checkpoint 0.58 s</title></rect>
+<rect x="191.3" y="186" width="0.8" height="26" rx="2" fill="#0aac23"><title>After, state on a volume: MongoDB reads and writes 0.40 s</title></rect>
+<rect x="193.7" y="186" width="0.8" height="26" rx="2" fill="#9887ef"><title>After, state on a volume: Features and model 0.10 s</title></rect>
+<text x="202.2" y="203.0" font-size="12.5" fill="#efefef"><tspan font-weight="600">1.3 s</tspan></text>
+</svg>

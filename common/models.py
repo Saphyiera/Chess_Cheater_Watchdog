@@ -44,6 +44,11 @@ class BaseModel:
     def feature_importance(self) -> dict[str, float]:
         return {}
 
+    def contributions(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray] | None:
+        """Why each row got its score: (bias, rows x feature_cols) on the model's log-odds scale, adding up
+        to the score's log-odds; None for models that cannot say (see explain)."""
+        return None
+
 
 class ZScoreModel(BaseModel):
     """Regan-style baseline: compare with peers in the same speed x band, flag high z."""
@@ -85,6 +90,11 @@ class GBTModel(BaseModel):
         imp = self.model.booster_.feature_importance(importance_type="gain")
         total = imp.sum() or 1.0
         return {c: float(v / total) for c, v in zip(self.feature_cols, imp, strict=False)}
+
+    def contributions(self, df):
+        """Exact TreeSHAP values from LightGBM itself (pred_contrib): the last column is the bias."""
+        c = self.model.booster_.predict(_matrix(df, self.feature_cols), pred_contrib=True)
+        return c[:, -1], c[:, :-1]
 
 
 class IsoForestModel(BaseModel):
@@ -162,6 +172,103 @@ def top_reasons(row: pd.Series | dict, k: int = 3) -> list[str]:
         scored.append((z * direction, feat, z))
     scored.sort(reverse=True)
     return [f"{READABLE[f]} {z:+.1f}σ vs peers" for s, f, z in scored[:k] if s > 1.0]
+
+
+# ---------------------------------------------------------------- why this score
+
+# A model feature and its z-score against peers are one signal, so are the rating and its band, and the
+# two game counts: each signal gets one bar.
+SIGNAL_OF = {"band": "elo_mean", "n_eval_games": "n_games"}
+SIGNAL_LABELS = {
+    **READABLE, "acc_std": "accuracy spread within games", "pct_mistake": "mistake rate",
+    "acc_opening": "accuracy, opening", "acc_middlegame": "accuracy, middlegame", "acc_endgame": "accuracy, endgame",
+    "think_mean": "average think time", "instant_critical": "instant replies in sharp positions",
+    "time_used_pct": "share of clock used", "acc_game_std": "accuracy spread across games",
+    "pct_games_acc90": "games above 90% accuracy", "score_mean": "average score",
+    "win_rate_vs_stronger": "score vs stronger players", "rating_change": "rating change in the month",
+    "elo_mean": "rating", "games_per_day": "games per day", "n_games": "games", "account_age_days": "account age",
+}
+_PERCENT = {"pct_best", "pct_blunder", "pct_mistake", "instant_critical", "time_used_pct", "pct_games_acc90",
+            "score_mean", "win_rate_vs_stronger"}
+
+
+def _num(x) -> float | None:
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(x) else x
+
+
+def _sigmoid(x: float) -> float:
+    return 0.5 * (1.0 + math.tanh(x / 2.0))   # = 1 / (1 + e^-x) without overflow
+
+
+def signal_value(key: str, row: dict) -> str:
+    """A signal's value for one player in words, with the z-score against peers when there is one."""
+    if key == "n_games":
+        n, ev = _num(row.get("n_games")), _num(row.get("n_eval_games"))
+        return "no data" if n is None else f"{n:.0f}" + ("" if ev is None else f" ({ev:.0f} with evals)")
+    v = _num(row.get(key))
+    if v is None:
+        return "unknown" if key == "account_age_days" else "no data"
+    if key in _PERCENT:
+        s = f"{v:.0%}"
+    elif key == "account_age_days":
+        s = f"{v:.0f} day{'' if round(v) == 1 else 's'}" if v < 730 else f"{v / 365.25:.1f} years"
+    elif key in ("acpl", "elo_mean"):
+        s = f"{v:.0f}"
+    elif key == "rating_change":
+        s = f"{v:+.0f}"
+    elif key in ("think_diff_corr", "perf_minus_exp"):
+        s = f"{v:+.2f}"
+    elif key == "think_cv":
+        s = f"{v:.2f}"
+    elif key == "think_mean":
+        s = f"{v:.1f} s"
+    elif key == "switch_on_delta":
+        s = f"{v:+.1f}"
+    else:
+        s = f"{v:.1f}"
+    z = _num(row.get(f"z_{key}"))
+    return s if z is None else f"{s} ({z:+.1f}σ)"
+
+
+def explain(model: BaseModel, df: pd.DataFrame, k: int = 8) -> list[dict | None]:
+    """How the model got to each row's score: one bar per signal, biggest first, the rest summed.
+
+    The contributions (model.contributions) add up exactly on the model's log-odds scale. Each bar is
+    turned into score points in the order shown: from = the score before it, to = after, starting at
+    the model's average for the players it learned from (start) and ending at the row's score. A bar's
+    size in points depends on the bars before it; the last one always ends at the score. None per row
+    for models without contributions (their reasons are the z-scores, top_reasons).
+    """
+    got = model.contributions(df) if len(df) else None
+    if got is None:
+        return [None] * len(df)
+    bias, contrib = got
+    keys = [SIGNAL_OF.get(c, c.removeprefix("z_")) for c in model.feature_cols]
+    signals = list(dict.fromkeys(keys))
+    member = np.zeros((len(keys), len(signals)))
+    member[np.arange(len(keys)), [signals.index(s) for s in keys]] = 1.0
+    grouped = contrib @ member
+    out: list[dict | None] = []
+    for row, b, g in zip(df.to_dict("records"), bias, grouped, strict=True):
+        order = np.argsort(-np.abs(g), kind="stable")
+        steps = [(signals[j], float(g[j])) for j in order[:k]]
+        rest = order[k:]
+        if len(rest):
+            steps.append(("other", float(g[rest].sum())))
+        logit, bars = float(b), []
+        for key, v in steps:
+            start = _sigmoid(logit)
+            logit += v
+            other = key == "other"
+            bars.append({"key": key, "label": f"{len(rest)} other signals" if other else SIGNAL_LABELS.get(key, key),
+                         "value": "" if other else signal_value(key, row), "logodds": round(v, 4),
+                         "from": round(start, 5), "to": round(_sigmoid(logit), 5)})
+        out.append({"start": round(_sigmoid(float(b)), 5), "score": round(_sigmoid(logit), 5), "bars": bars})
+    return out
 
 
 # ---------------------------------------------------------------- metrics

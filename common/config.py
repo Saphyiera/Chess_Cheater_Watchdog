@@ -55,21 +55,47 @@ def alert_threshold() -> float:
 
 WATCHLIST_SIZE = int(_env("WATCHLIST_SIZE", "300"))
 
+# A stream namespace (STREAM_NS=replay) gives a second copy of the speed layer its own Kafka topics,
+# checkpoints, archive, MongoDB live collections and Elasticsearch live indices, so a replay of past
+# games (tools/stream_bench.py) never mixes with the live system. Batch tables, models, labels and
+# player profiles stay shared: the streaming job only reads them. Set it for one command
+# (docker compose run -e STREAM_NS=...), not in .env, where every service would pick it up.
+STREAM_NS = _env("STREAM_NS", "")
+
+
+def _ns(name: str, sep: str) -> str:
+    return f"{STREAM_NS}{sep}{name}" if STREAM_NS else name
+
+
 # Kafka topics
-T_GAME_EVENTS = "games.events"
-T_MOVES_LIVE = "moves.live"
-T_GAMES_FINISHED = "games.finished"
-T_MOVES_EVALUATED = "moves.evaluated"
-T_ALERTS = "alerts"
+T_GAME_EVENTS = _ns("games.events", ".")
+T_MOVES_LIVE = _ns("moves.live", ".")
+T_GAMES_FINISHED = _ns("games.finished", ".")
+T_MOVES_EVALUATED = _ns("moves.evaluated", ".")
+T_ALERTS = _ns("alerts", ".")
 ALL_TOPICS = [T_GAME_EVENTS, T_MOVES_LIVE, T_GAMES_FINISHED, T_MOVES_EVALUATED, T_ALERTS]
 
-# Elasticsearch indices
+# Elasticsearch indices (the live ones follow the stream namespace; the batch ones do not)
 IX_PLAYER_SCORES = "player-scores"
-IX_GAME_SCORES_LIVE = "game-scores-live"
-IX_PLAYER_SESSIONS_LIVE = "player-sessions-live"
-IX_ALERTS = "alerts"
+IX_GAME_SCORES_LIVE = _ns("game-scores-live", "-")
+IX_PLAYER_SESSIONS_LIVE = _ns("player-sessions-live", "-")
+IX_ALERTS = _ns("alerts", "-")
 IX_STATS_DAILY = "stats-daily"
 IX_MODEL_METRICS = "model-metrics"
+
+# MongoDB collections the streaming job writes
+C_LIVE_GAMES = _ns("live_games", "_")
+C_LIVE_PLAYERS = _ns("live_players", "_")
+C_WATCHLIST = _ns("watchlist", "_")
+
+# streaming job state and raw-event archive
+CHECKPOINT_DIR = DATA_DIR / "checkpoints" / STREAM_NS if STREAM_NS else DATA_DIR / "checkpoints"
+STREAM_ARCHIVE_DIR = LAKE_DIR / "archive" / _ns("stream", "-")
+# where a new streaming query starts reading (a fresh checkpoint only): latest for the live system,
+# earliest for a replay into a topic of its own
+STREAM_STARTING_OFFSETS = _env("STREAM_STARTING_OFFSETS", "latest")
+# a folder for per-batch timings and Spark progress (JSON lines): set by the stream benchmark only
+STREAM_METRICS = _env("STREAM_METRICS", "")
 
 
 def user_agent() -> str:

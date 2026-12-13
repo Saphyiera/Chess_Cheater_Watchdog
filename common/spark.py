@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 
-def get_spark(app_name: str):
+def get_spark(app_name: str, conf: dict[str, str] | None = None):
     from pyspark.sql import SparkSession
 
     builder = (SparkSession.builder.appName(app_name)
@@ -12,6 +12,8 @@ def get_spark(app_name: str):
                .config("spark.sql.parquet.compression.codec", "zstd")
                .config("spark.sql.execution.arrow.pyspark.enabled", "true")
                .config("spark.sql.shuffle.partitions", os.environ.get("SPARK_SHUFFLE_PARTITIONS", "24")))
+    for k, v in (conf or {}).items():
+        builder = builder.config(k, v)
     master = os.environ.get("SPARK_MASTER")
     if master:
         builder = builder.master(master)

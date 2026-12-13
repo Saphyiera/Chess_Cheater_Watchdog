@@ -260,7 +260,12 @@ def add_z_scores(players: pd.DataFrame, baselines: pd.DataFrame) -> pd.DataFrame
     out = players.copy()
     wide = baselines.pivot_table(index=["speed", "band"], columns="feature", values=["mean", "std"])
     wide.columns = [f"{stat}__{feat}" for stat, feat in wide.columns]
-    out = out.merge(wide.reset_index(), on=["speed", "band"], how="left")
+    wide = wide.reset_index()
+    # bands compared as numbers: a player without a rating has band None, which would make the column
+    # object-typed and the join fail
+    wide["_band"] = pd.to_numeric(wide.pop("band"), errors="coerce").astype(float)
+    out["_band"] = pd.to_numeric(out["band"], errors="coerce").astype(float)
+    out = out.merge(wide, on=["speed", "_band"], how="left").drop(columns="_band")
     for feat in SUSPICION_DIRECTION:
         mu, sd = out.get(f"mean__{feat}"), out.get(f"std__{feat}")
         if mu is None or sd is None:
