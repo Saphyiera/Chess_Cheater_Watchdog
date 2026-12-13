@@ -2,7 +2,7 @@
 
 Spots likely engine users on Lichess from three signals: move quality that's too good for the player's rating, clock use that's too regular, and results that jump suddenly. It uses a Lambda architecture. A **batch layer** (Spark) learns from the monthly Lichess dumps, labelled with the `tosViolation` flags from the Lichess users API. A **speed layer** (Kafka, Stockfish workers and Spark Structured Streaming) scores live games with the batch model. Kibana shows both, and a **review web app** lets a person check flagged players game by game and watch live games.
 
-This is the **small local version**. It streams only the first `MAX_GAMES` games of each monthly dump (1 million by default) instead of the full 29 GB file, and is sized for a 16 GB laptop.
+This is the **small local version**. It streams only the first `MAX_GAMES` games of each monthly dump (1 million by default) instead of the full 29 GB file, and is sized for a 16 GB laptop. The lake holds January to June 2026: a million games is about the first 11 hours of each month's first day (651,904 games kept, those Lichess analysed plus a calibration sample). The model trains on April–May and is tested on June; the other months are scored with it and add players, history and opponents.
 
 ```
 Lichess dumps ──► stream filter ──► chunks ──► J1 parse ─► J2 Stockfish gap-fill ─► J3 features ─► J4 baselines ─► J5 train ─► J6 score ─► J7 review export ─► J8 opponent graph
@@ -46,7 +46,7 @@ Measured run times for the 3 × 1M-game slice, with the lake in `data/`: J1 4 mi
 ### Batch layer
 ```sh
 make up            # MongoDB + label crawler (leave it running: about 120k players a day)
-make ingest        # stream filter: first 1M games of Apr, May, Jun 2026
+make ingest        # stream filter: first 1M games of each month, Jan–Jun 2026
 make batch-up      # Spark master + worker
 make serve-up      # Elasticsearch + Kibana
 make batch         # J1 parse → J2 evals → J3 features → J4 baselines → J5 train → J6 score → J7 review → J8 graph
@@ -83,7 +83,7 @@ Started by the `serve` and `stream` profiles (`docker compose --profile stream u
 - **Investigate**: type any Lichess username. The app downloads their last 10–60 rated games, runs Stockfish on every move that has no Lichess eval, and scores each time control with the current model against the stored peer baselines. It takes about 10 s for 20 games. You get a verdict per time control (risk compared with the alert threshold, how the model got there, and the z-score reasons) and a table of the games, each with its engine-match rate and longest streak, that opens the game page. Results go to MongoDB `investigations`; the game pages go to `review_games`.
 - **Engine match**: each move shows whether it was the engine's top choice (underlined in the move list). Boards can draw the engine's best reply as an arrow, and a ⚡ meter counts top-engine moves after the opening and the current streak (highlighted at 5 in a row). On the live screen a card flashes "⚡ engine move" when a player hits the engine's choice. Batch games evaluated by Lichess have no top-move data: "Run Stockfish on this game" adds it (about 1–2 s).
 - **Find the move**: a puzzle drawn from the suspect's own game, using the positions where they found the strongest moves. You play from that position, and Stockfish (top 3 lines) grades your move against theirs and says when theirs was the only good move. Link straight into it with `#/game/<id>?puzzle=1`.
-- **Opponents**: who played whom in the lake's games (J8, `make graph`). Accounts Lichess banned met each other 8.3 times as often as chance would have it over April–June. The tab lists the clusters of banned or high-risk accounts that played each other, drawn as a network, with the high-risk accounts Lichess has not banned as the leads to review, and the series of games that look like rating farming (one side took nearly all the points against an account that was banned or closed, new, or lost very short games). A player page shows their opponents, their cluster and any such series.
+- **Opponents**: who played whom in the lake's games (J8, `make graph`). Accounts Lichess banned met each other 8.9 times as often as chance would have it over January–June. The tab lists the clusters of banned or high-risk accounts that played each other, drawn as a network, with the high-risk accounts Lichess has not banned as the leads to review, and the series of games that look like rating farming (one side took nearly all the points against an account that was banned or closed, new, or lost very short games). A player page shows their opponents, their cluster and any such series.
 
 Player names are shown in the app: it is a local reviewer tool. Elasticsearch and Kibana keep showing only salted hashes.
 

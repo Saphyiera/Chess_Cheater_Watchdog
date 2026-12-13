@@ -1,12 +1,13 @@
 -include .env
 
 # Small local version. Months and sizes can be overridden: make ingest MONTHS="2026-04" MAX_GAMES=200000
-MONTHS       ?= 2026-04 2026-05 2026-06
+MONTHS       ?= 2026-01 2026-02 2026-03 2026-04 2026-05 2026-06
 TRAIN_MONTHS ?= 2026-04 2026-05
 TEST_MONTHS  ?= 2026-06
 SCORE_MONTH  ?= 2026-06
 MAX_GAMES    ?= 1000000
-GAPFILL      ?= 2000
+# unanalysed games J2 evaluates across all MONTHS (2,000 per three months)
+GAPFILL      ?= 4000
 SPARK        ?= spark://spark-master:7077
 SUBMIT        = docker compose run --rm jobs spark-submit --master $(SPARK) --driver-memory 1500m --executor-memory 2500m
 
